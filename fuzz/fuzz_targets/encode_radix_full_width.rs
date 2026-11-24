@@ -23,7 +23,7 @@ fuzz_target!(init: isa::init(), |raw: &[u8]| {
         (
             "auto",
             (|input, output| {
-                faster_base58::Encoder::bitcoin()
+                faster_base58::Base58::bitcoin()
                     .encode(input)
                     .onto(output)
                     .map(str::len)

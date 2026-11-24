@@ -21,7 +21,7 @@ The default-on `alloc` feature enables allocating backends and owned results.
 `cache` and `__internals` imply `alloc`. Allocation-free public tests run with
 `--no-default-features --features check`.
 The downstream API checker also checks owned/check method availability and
-rejects the removed free functions and `no_alloc` module.
+rejects the removed free functions, `Encoder`/`Decoder` types, and `no_alloc` module.
 README examples run as doctests with `alloc` and `check` enabled; they are not
 doctested without those features.
 
@@ -38,7 +38,7 @@ doctested without those features.
   failure can abort; conversion errors do not represent allocation failure.
 - Work and dispatch depend on values and lengths. The crate is not constant-time.
   Transform and fuzz bounds are not maximum input lengths.
-- `Encoder` / `Decoder` configurations are reusable constants. They convert only
+- `Base58` configurations are reusable constants. They convert only
   at terminal methods. The optional `check` feature adds Base58Check: first four
   bytes of double SHA-256 over data including any version prefix. Decoding checks
   the checksum before the requested version, removes only the checksum, and retains
@@ -69,7 +69,7 @@ doctested without those features.
 | Concurrency tests | Cold Matrix initialization, shared tables and eight-thread NTT cache/history reuse |
 | [Radix boundaries](tests/radix_boundaries.rs) | Malachite public-API oracle, leading zeros, exact/short buffers and guards on AArch64 NEON, x86-64 (the radix route needs AVX2 or AVX-512F there) and Wasm, around each target's minimum and utilization rule; normally ignored 16 MiB−1 / 16 MiB / 16 MiB+1 cases run explicitly in ARM release CI |
 | [Public API](tests/api.rs) and [tiny inputs](tests/tiny_inputs.rs) | Borrowed/owned agreement, exact arrays, zero prefixes and capacities at dispatch boundaries, standard error traits; every byte and short text against bs58 with byte offsets |
-| [Cold Matrix tables](tests/matrix_cold.rs) and [Miri entry points](tests/miri.rs) | First decodes from several threads in a fresh process; buffer cases split for the custom Miri runner |
+| [Cold Matrix tables](tests/matrix_cold.rs) and [Miri entry points](tests/miri.rs) | First decodes from several threads in a fresh process; buffer cases split for the Miri runner |
 
 Divide-and-conquer decoding validates the whole input before arithmetic. Its
 Horner leaf parser relies on that invariant; tests that pass invalid input

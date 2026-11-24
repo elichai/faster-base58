@@ -11,12 +11,12 @@ mod isa;
 // Match the encoded-length budget of encode_all: currently 89,502 raw bytes.
 // Lossy UTF-8 conversion and the inserted NUL may produce longer strings.
 #[cfg(not(test))]
-const MAX_INPUT_BYTES: usize = faster_base58::Encoder::bitcoin().max_encoded_len(64 * 1024 + 1);
+const MAX_INPUT_BYTES: usize = faster_base58::Base58::bitcoin().max_encoded_len(64 * 1024 + 1);
 
 fn check_decode_array<const N: usize>(input: &[u8], want: &Result<Vec<u8>, usize>) {
-    use faster_base58::{Decoder, Error};
+    use faster_base58::{Base58, Error};
 
-    let result = Decoder::bitcoin().decode(input).into_array::<N>();
+    let result = Base58::bitcoin().decode(input).into_array::<N>();
     match want {
         Ok(bytes) if bytes.len() == N => {
             assert_eq!(

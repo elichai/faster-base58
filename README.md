@@ -6,7 +6,7 @@ for heap-free conversion.
 
 ```toml
 [dependencies]
-faster-base58 = "0.1.0"
+faster-base58 = "0.2"
 ```
 
 Requires Rust 1.95 or newer.
@@ -88,22 +88,21 @@ Rust 1.99.1; Node 26.13.1 / V8 14.6.202.34; scalar Wasm, V8 elapsed time, 5 proc
 
 ## Encode and decode
 
-Configure an encoder or decoder, then choose owned or borrowed output:
+Configure `Base58`, then choose owned or borrowed output:
 
 ```rust
-use faster_base58::{Encoder, Decoder};
+use faster_base58::Base58;
 
-const ENCODER: Encoder = Encoder::bitcoin();
-const DECODER: Decoder = Decoder::bitcoin();
+const BASE58: Base58 = Base58::bitcoin();
 
 let data = [0u8; 21];
-let text: String = ENCODER.encode(&data).into_string();
-assert_eq!(DECODER.decode(&text).into_array::<21>().unwrap(), data);
-let mut buffer = [0; ENCODER.max_encoded_len(21)];
-assert_eq!(ENCODER.encode(&data).onto(&mut buffer).unwrap(), text);
+let text: String = BASE58.encode(&data).into_string();
+assert_eq!(BASE58.decode(&text).into_array::<21>().unwrap(), data);
+let mut buffer = [0; BASE58.max_encoded_len(21)];
+assert_eq!(BASE58.encode(&data).onto(&mut buffer).unwrap(), text);
 ```
 
-`Encoder` and `Decoder` are small `Copy` values and can be constants.
+`Base58` is a small `Copy` value and can be a constant.
 These examples use `unwrap()` for brevity; handle errors in application code.
 
 Encoding provides `.into_string()`, `.into_vec()` (ASCII bytes), and `.onto()`
@@ -114,19 +113,18 @@ validation first. Owned output methods require `alloc` (enabled by
 default). Borrowed output and exact arrays are available with either allocation policy.
 
 ```rust
-use faster_base58::{Encoder, Decoder};
+use faster_base58::Base58;
 
-const ENCODER: Encoder = Encoder::bitcoin();
-const DECODER: Decoder = Decoder::bitcoin();
+const BASE58: Base58 = Base58::bitcoin();
 let input = [0, 1, 2, 3];
-let mut text_buffer = [0; ENCODER.max_encoded_len(4)];
+let mut text_buffer = [0; BASE58.max_encoded_len(4)];
 let mut byte_buffer = [0; 4];
-let text = ENCODER.encode(input).onto(&mut text_buffer).unwrap();
-assert_eq!(DECODER.decode(text).into_array::<4>().unwrap(), input);
-assert_eq!(DECODER.decode(text).onto(&mut byte_buffer).unwrap(), input);
+let text = BASE58.encode(input).onto(&mut text_buffer).unwrap();
+assert_eq!(BASE58.decode(text).into_array::<4>().unwrap(), input);
+assert_eq!(BASE58.decode(text).onto(&mut byte_buffer).unwrap(), input);
 ```
 
-`ENCODER.max_encoded_len(n)` bounds encoded output; exact result capacity also
+`BASE58.max_encoded_len(n)` bounds encoded output; exact result capacity also
 works. Plain decoding needs at most one output byte per input text byte. Leading
 zero bytes round-trip as leading `'1'` characters. `.into_array::<N>()` requires
 exactly `N` bytes: shorter results return `InvalidLength`, longer ones `BufferTooSmall`
@@ -146,27 +144,27 @@ feature disabled, normal dependencies do not include SHA-256. Select checking
 on a configuration:
 
 ```rust
-use faster_base58::{Encoder, Decoder};
+use faster_base58::Base58;
 
-const ENCODER: Encoder = Encoder::bitcoin().with_check();
-const DECODER: Decoder = Decoder::bitcoin().with_check();
+const CHECK: Base58 = Base58::bitcoin().with_check();
 
 let data = [0u8; 21];
-let text: String = ENCODER.encode(&data).into_string();
+let text: String = CHECK.encode(&data).into_string();
 assert_eq!(text, "1111111111111111111114oLvT2");
-assert_eq!(DECODER.decode(&text).into_array::<21>().unwrap(), data);
+assert_eq!(CHECK.decode(&text).into_array::<21>().unwrap(), data);
 let mut bytes = [0u8; 21];
-assert_eq!(DECODER.decode(&text).onto(&mut bytes).unwrap(), data);
+assert_eq!(CHECK.decode(&text).onto(&mut bytes).unwrap(), data);
 
-const VERSIONED_ENCODER: Encoder = Encoder::bitcoin().with_check_version(0);
-const VERSIONED_DECODER: Decoder = Decoder::bitcoin().with_check_version(0);
-let text = VERSIONED_ENCODER.encode([0u8; 20]).into_string();
-assert_eq!(VERSIONED_DECODER.decode(&text).into_array::<21>().unwrap(), data);
+const VERSIONED: Base58 = Base58::bitcoin().with_check_version(0);
+let text = VERSIONED.encode([0u8; 20]).into_string();
+assert_eq!(VERSIONED.decode(&text).into_array::<21>().unwrap(), data);
 ```
 
-`.with_check()` hashes the input as supplied. `.with_check_version(v)` prepends
-`v` on encode and requires that first data byte on decode. The version is included
-in the checksum and **retained** in decoded output. Setters replace the previous
+`.with_check()` hashes the input as supplied. `.with_check_version(v)` is
+asymmetric by design: encoding prepends `v` to the payload, while decoding
+requires `v` as the first data byte and **retains** it in the output (so
+decoding an encoded `N`-byte payload yields `N + 1` bytes). The version is
+included in the checksum. Setters replace the previous
 setting; `.with_check()` clears any configured version. Versions are one byte;
 multi-byte prefixes, such as BIP32's four-byte extended-key version, are part of
 the payload: use `.with_check()` and keep them in the data.
@@ -176,7 +174,7 @@ Checked decoding removes the checksum. Errors distinguish `MissingChecksum`,
 means valid empty data has no version byte. These variants and setters are gated
 by `check`. Checksum verification precedes version validation.
 
-`ENCODER.max_encoded_len(n)` includes checksum and any inserted version. Checked
+`CHECK.max_encoded_len(n)` includes checksum and any inserted version. Checked
 decoding with `.onto()` or `.into_array::<N>()` needs room only for the returned
 data (including a retained version): the checksum is held on the stack, and the
 unused output tail stays untouched. Neither direction allocates a temporary frame;
@@ -188,10 +186,10 @@ Enabling the feature does not select checking for plain configurations.
 Disable default features to exclude allocating backends and owned output methods:
 
 ```toml
-faster-base58 = { version = "0.1.0", default-features = false }
+faster-base58 = { version = "0.2", default-features = false }
 ```
 
-The same `Encoder` / `Decoder` buffer and array methods then make no heap
+The same `Base58` buffer and array methods then make no heap
 allocations, including first calls and error paths. Encoding uses fixed tables for
 32/64-byte frames and batched conversion elsewhere; decoding uses tiny/batched
 conversion. General large inputs take quadratic time. The optional `check` feature
