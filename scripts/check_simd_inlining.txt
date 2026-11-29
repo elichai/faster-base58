@@ -17,6 +17,7 @@
 <faster_base58::ntt::Ntt as faster_base58::dc::Multiplier>::mul_power
 <faster_base58::ntt::Ntt as faster_base58::dc::Multiplier>::prepare
 <faster_base58::ntt::Ntt as faster_base58::dc::Multiplier>::prepare_power
+<faster_base58::ntt::Ntt as faster_base58::dc::Multiplier>::scratch_len
 <faster_base58::ntt::Ntt as faster_base58::dc::Multiplier>::wrap_len
 <faster_base58::ntt::radix::Arithmetic>::multiply_add
 <faster_base58::ntt::tables::Tables>::new
@@ -73,7 +74,6 @@ faster_base58::encode::matrix::encode_parts
 faster_base58::matrix::entry::decode_parts
 
 [x86_64]
-<faster_base58::ntt::Ntt as faster_base58::dc::Multiplier>::scratch_len
 # CPU detection reads XCR0 once, outside any `xsave` function.
 core::core_arch::x86::xsave::_xgetbv
 # NTT kernel tables: entries are called through pointers. The closures adapt the
