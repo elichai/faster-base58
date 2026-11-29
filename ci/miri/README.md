@@ -1,7 +1,8 @@
 # Development Miri interpreter
 
-This development CI interpreter checks SIMD paths that the stock
-`nightly-2026-10-26` Miri does not support. It does not enter the crate's build or
+This development CI interpreter checks AArch64 NEON paths that stock
+`nightly-2026-11-29` Miri does not yet support (x86 AVX-512, IFMA and VBMI now
+run on stock Miri in `miri_x86_avx512`). It does not enter the crate's build or
 runtime dependencies. Keep its results separate from the stock Miri jobs.
 
 `pins.json` binds the source revision, compiler, Cargo and reviewed patch. The
@@ -42,11 +43,11 @@ FFI or full-Miri-test-suite claim. `build.json` records commands, tool versions,
 flags and artifact hashes. Free-space and deadline guards fail the build rather
 than report a pass.
 
-`coverage.json` names exact probes and actual kernel tests. The custom runner
-uses strict provenance with an explicit alias model and seed. It rejects a
-zero-test or skipped-test result. The stock diagnostic remains separate:
-twelve intrinsic probes report unsupported operations, while three additional
-permutation probes pass.
+`coverage.json` names exact probes and actual kernel tests for both the stock
+x86 AVX-512 job (`--toolchain`) and the AArch64 development job (`--build-record`).
+The runner uses strict provenance with an explicit alias model and seed. It
+rejects a zero-test or skipped-test result. The stock diagnostic remains
+separate: the six AArch64 NEON probes still report unsupported operations.
 
 The buffer suite retains its complete original sequence. Fourteen additional
 ignored tests expose the same twelve lengths and two patterns independently.

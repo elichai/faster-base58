@@ -405,6 +405,81 @@ jobs:
           cargo +${{ env.RUST_NIGHTLY }} miri test --target x86_64-unknown-linux-gnu --locked --lib miri_tests:: 2>&1 | tee "$RUNNER_TEMP/miri-supported-tree.log"
           grep -Eq '^test result: ok\. 2 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/miri-supported-tree.log"
 
+  miri_x86_avx512:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    env:
+      CARGO_BUILD_JOBS: '2'
+      CARGO_INCREMENTAL: '0'
+    # Compact rows are separate so that the cache-off main row is not the longest job.
+    strategy:
+      fail-fast: false
+      matrix:
+        cache:
+          - { name: 'off', args: '' }
+          - { name: 'on', args: '--cache' }
+        suite: [main, compact]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/cache-cargo-sources
+      - uses: ./.github/actions/nightly-toolchain
+        with:
+          components: miri
+      - name: All x86 AVX-512/IFMA/VBMI probes, kernels and named buffer cases
+        if: matrix.suite == 'main'
+        run: >-
+          python3 scripts/run_custom_miri.py
+          --toolchain "${{ env.RUST_NIGHTLY }}"
+          --source . --output "$RUNNER_TEMP/miri-x86-all"
+          --target-dir "$RUNNER_TEMP/miri-x86-target"
+          --arch x86 --alias-model tree --seed 1 --suite all
+          ${{ matrix.cache.args }}
+      - name: Alternate alias model and seed for x86 kernels
+        if: matrix.suite == 'main'
+        run: >-
+          python3 scripts/run_custom_miri.py
+          --toolchain "${{ env.RUST_NIGHTLY }}"
+          --source . --output "$RUNNER_TEMP/miri-x86-alternate"
+          --target-dir "$RUNNER_TEMP/miri-x86-target"
+          --sysroot "$RUNNER_TEMP/miri-x86-all/sysroot"
+          --arch x86 --alias-model stacked --seed 7 --suite kernels
+          ${{ matrix.cache.args }}
+      - name: Compact IFMA kernels with Tree Borrows
+        if: matrix.suite == 'compact'
+        run: >-
+          python3 scripts/run_custom_miri.py
+          --toolchain "${{ env.RUST_NIGHTLY }}"
+          --source . --output "$RUNNER_TEMP/miri-x86-compact-tree"
+          --target-dir "$RUNNER_TEMP/miri-x86-target"
+          --arch x86 --alias-model tree --seed 1 --suite kernels --compact
+          ${{ matrix.cache.args }}
+      - name: Compact IFMA kernels with Stacked Borrows
+        if: matrix.suite == 'compact'
+        run: >-
+          python3 scripts/run_custom_miri.py
+          --toolchain "${{ env.RUST_NIGHTLY }}"
+          --source . --output "$RUNNER_TEMP/miri-x86-compact-stacked"
+          --target-dir "$RUNNER_TEMP/miri-x86-target"
+          --sysroot "$RUNNER_TEMP/miri-x86-compact-tree/sysroot"
+          --arch x86 --alias-model stacked --seed 7 --suite kernels --compact
+          ${{ matrix.cache.args }}
+      - name: Retain x86 stock Miri logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: miri-x86-avx512-${{ matrix.cache.name }}-${{ matrix.suite }}
+          path: |
+            ${{ runner.temp }}/miri-x86-all/run.json
+            ${{ runner.temp }}/miri-x86-all/*.log
+            ${{ runner.temp }}/miri-x86-alternate/run.json
+            ${{ runner.temp }}/miri-x86-alternate/*.log
+            ${{ runner.temp }}/miri-x86-compact-tree/run.json
+            ${{ runner.temp }}/miri-x86-compact-tree/*.log
+            ${{ runner.temp }}/miri-x86-compact-stacked/run.json
+            ${{ runner.temp }}/miri-x86-compact-stacked/*.log
+          if-no-files-found: ignore
+          retention-days: 14
+
   miri_arm_panel:
     runs-on: ubuntu-26.04
     timeout-minutes: 20
@@ -435,18 +510,13 @@ jobs:
     env:
       CARGO_BUILD_JOBS: '1'
       CARGO_INCREMENTAL: '0'
-    # Compact rows are separate so that the x86 cache-off row is not the longest job.
+    # Only AArch64 NEON shims remain missing from stock Miri; x86 runs in miri_x86_avx512.
     strategy:
       fail-fast: false
       matrix:
-        arch: [arm, x86]
         cache:
           - { name: 'off', args: '' }
           - { name: 'on', args: '--cache' }
-        suite: [main, compact]
-        exclude:
-          - arch: arm
-            suite: compact
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/cache-cargo-sources
@@ -455,10 +525,8 @@ jobs:
           repository: elichai/miri
           ref: 52a3791566bfb72b99a59058527a3fcf6d38afa2
           path: .custom-miri-source
-      - if: matrix.arch == 'arm'
-        run: sudo apt-get update
-      - if: matrix.arch == 'arm'
-        run: sudo apt-get install -y gcc-aarch64-linux-gnu
+      - run: sudo apt-get update
+      - run: sudo apt-get install -y gcc-aarch64-linux-gnu
       # build_custom_miri.py requires the Cargo commit in pins.json, not the stock nightly's.
       - name: Cargo toolchain pinned for the custom build
         run: |
@@ -479,49 +547,28 @@ jobs:
           compiler=$(RUSTUP_HOME="$RUNNER_TEMP/custom-miri-rustup" rustup run custom-miri-df87fa660 rustc --print sysroot)
           pinned_cargo=$(rustup which --toolchain "$MIRI_CARGO_TOOLCHAIN" cargo)
           python3 scripts/build_custom_miri.py --source .custom-miri-source --compiler "$compiler" --cargo "$pinned_cargo" --output "$RUNNER_TEMP/custom-miri-build"
-      - name: All SIMD probes, kernels and named buffer cases
-        if: matrix.suite == 'main'
+      - name: All AArch64 NEON probes, kernels and named buffer cases
         run: >-
           python3 scripts/run_custom_miri.py
           --build-record "$RUNNER_TEMP/custom-miri-build/build.json"
           --source . --output "$RUNNER_TEMP/custom-miri-all"
           --target-dir "$RUNNER_TEMP/custom-miri-target"
-          --arch ${{ matrix.arch }} --alias-model tree --seed 1 --suite all
+          --arch arm --alias-model tree --seed 1 --suite all
           ${{ matrix.cache.args }}
-      - name: Alternate alias model and seed for actual kernels
-        if: matrix.suite == 'main'
+      - name: Alternate alias model and seed for AArch64 kernels
         run: >-
           python3 scripts/run_custom_miri.py
           --build-record "$RUNNER_TEMP/custom-miri-build/build.json"
           --source . --output "$RUNNER_TEMP/custom-miri-alternate"
           --target-dir "$RUNNER_TEMP/custom-miri-target"
           --sysroot "$RUNNER_TEMP/custom-miri-all/sysroot"
-          --arch ${{ matrix.arch }} --alias-model stacked --seed 7 --suite kernels
-          ${{ matrix.cache.args }}
-      - name: Compact IFMA kernels with Tree Borrows
-        if: matrix.suite == 'compact'
-        run: >-
-          python3 scripts/run_custom_miri.py
-          --build-record "$RUNNER_TEMP/custom-miri-build/build.json"
-          --source . --output "$RUNNER_TEMP/custom-miri-compact-tree"
-          --target-dir "$RUNNER_TEMP/custom-miri-target"
-          --arch x86 --alias-model tree --seed 1 --suite kernels --compact
-          ${{ matrix.cache.args }}
-      - name: Compact IFMA kernels with Stacked Borrows
-        if: matrix.suite == 'compact'
-        run: >-
-          python3 scripts/run_custom_miri.py
-          --build-record "$RUNNER_TEMP/custom-miri-build/build.json"
-          --source . --output "$RUNNER_TEMP/custom-miri-compact-stacked"
-          --target-dir "$RUNNER_TEMP/custom-miri-target"
-          --sysroot "$RUNNER_TEMP/custom-miri-compact-tree/sysroot"
-          --arch x86 --alias-model stacked --seed 7 --suite kernels --compact
+          --arch arm --alias-model stacked --seed 7 --suite kernels
           ${{ matrix.cache.args }}
       - name: Retain custom interpreter records and artifacts
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: custom-miri-${{ matrix.arch }}-${{ matrix.cache.name }}-${{ matrix.suite }}
+          name: custom-miri-arm-${{ matrix.cache.name }}
           path: |
             ${{ runner.temp }}/custom-miri-build/build.json
             ${{ runner.temp }}/custom-miri-build/source.json
@@ -532,10 +579,6 @@ jobs:
             ${{ runner.temp }}/custom-miri-all/*.log
             ${{ runner.temp }}/custom-miri-alternate/run.json
             ${{ runner.temp }}/custom-miri-alternate/*.log
-            ${{ runner.temp }}/custom-miri-compact-tree/run.json
-            ${{ runner.temp }}/custom-miri-compact-tree/*.log
-            ${{ runner.temp }}/custom-miri-compact-stacked/run.json
-            ${{ runner.temp }}/custom-miri-compact-stacked/*.log
           if-no-files-found: ignore
           retention-days: 14
 
@@ -543,22 +586,16 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && inputs.extended_miri
     runs-on: ubuntu-26.04
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        arch: [arm, x86]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/cache-cargo-sources
-      - if: matrix.arch == 'arm'
-        run: sudo apt-get update
-      - if: matrix.arch == 'arm'
-        run: sudo apt-get install -y gcc-aarch64-linux-gnu
+      - run: sudo apt-get update
+      - run: sudo apt-get install -y gcc-aarch64-linux-gnu
       - uses: ./.github/actions/nightly-toolchain
         with:
           components: miri
-      # This job deliberately remains red while upstream shims are missing.
-      - run: sh scripts/miri-extended.sh ${{ matrix.arch }}
+      # This job deliberately remains red while upstream AArch64 NEON shims are missing.
+      - run: sh scripts/miri-extended.sh arm
 
   fuzz:
     if: github.event_name == 'workflow_dispatch' && inputs.run_fuzz
