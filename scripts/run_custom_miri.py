@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run exact development Miri tests with fixed coverage and per-process buffers."""
+"""Run exact Miri suites (stock or pinned development) with fail-closed coverage."""
 import argparse
 import hashlib
 import json
@@ -44,7 +44,9 @@ def sysroot_files(sysroot, target):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--build-record', type=Path, required=True)
+    interpreter = parser.add_mutually_exclusive_group(required=True)
+    interpreter.add_argument('--build-record', type=Path)
+    interpreter.add_argument('--toolchain', help='stock rustup nightly toolchain with the miri component')
     parser.add_argument('--source', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--arch', choices=['arm', 'x86'], required=True)
@@ -61,22 +63,27 @@ def main():
     args = parser.parse_args()
     repository = Path(__file__).resolve().parents[1]
     coverage = json.loads((repository / 'ci/miri/coverage.json').read_text())
-    pins = json.loads((repository / 'ci/miri/pins.json').read_text())
-    record = json.loads(args.build_record.read_text())
-    require(record['pins'] == pins and not record['prepared_only'], 'not a completed pinned custom build')
-    tools = {name: Path(item['path']) for name, item in record['artifacts'].items()}
-    for name in ['miri', 'cargo-miri']:
-        require(digest(tools[name]) == record['artifacts'][name]['sha256'], 'custom tool hash mismatch: ' + name)
     require(0 <= args.seed < 2**32, 'seed must fit u32')
     require(args.min_free_mib >= 2048, 'the disk guard must retain at least 2 GiB')
     source, destination = args.source.resolve(), args.output.resolve()
-    compiler = Path(record['compiler']).resolve()
     require(not destination.exists(), 'use a new output directory; old evidence is retained')
     require(source != destination and source not in destination.parents, 'output must be outside crate source')
-    require(compiler != destination and compiler not in destination.parents, 'output must be outside compiler')
-    if args.target_dir:
-        target = args.target_dir.resolve()
-        require(compiler != target and compiler not in target.parents, 'target directory must be outside compiler')
+    pins = None
+    record = None
+    tools = {}
+    compiler = None
+    if args.build_record:
+        pins = json.loads((repository / 'ci/miri/pins.json').read_text())
+        record = json.loads(args.build_record.read_text())
+        require(record['pins'] == pins and not record['prepared_only'], 'not a completed pinned custom build')
+        tools = {name: Path(item['path']) for name, item in record['artifacts'].items()}
+        for name in ['miri', 'cargo-miri']:
+            require(digest(tools[name]) == record['artifacts'][name]['sha256'], 'custom tool hash mismatch: ' + name)
+        compiler = Path(record['compiler']).resolve()
+        require(compiler != destination and compiler not in destination.parents, 'output must be outside compiler')
+        if args.target_dir:
+            target = args.target_dir.resolve()
+            require(compiler != target and compiler not in target.parents, 'target directory must be outside compiler')
     require(shutil.disk_usage(destination.parent).free >= args.min_free_mib * 1024**2, 'insufficient free disk')
     destination.mkdir()
     snapshots = source_files(source)
@@ -89,6 +96,7 @@ def main():
             require(bool(selected[field]) and len(selected[field]) == len(set(selected[field])),
                     'kernel suite must be nonempty and unique: ' + field)
     env = os.environ.copy()
+    build_jobs = env.get('CARGO_BUILD_JOBS', '1')
     for name in ['RUSTFLAGS', 'CARGO_ENCODED_RUSTFLAGS', 'RUSTUP_TOOLCHAIN', 'RUSTC_WRAPPER',
                  'RUSTC_WORKSPACE_WRAPPER', 'RUSTC', 'RUSTDOC',
                  'MIRI', 'MIRI_BE_RUSTC', 'MIRI_CALLED_FROM_SETUP', 'MIRI_CALLED_FROM_RUSTDOC',
@@ -98,30 +106,47 @@ def main():
     if args.alias_model == 'tree':
         flags.append('-Zmiri-tree-borrows')
     sysroot = args.sysroot.resolve() if args.sysroot else destination / 'sysroot'
-    configured = dict(CARGO=record['cargo'], MIRI=str(tools['miri']),
-        RUSTC=str(compiler / 'bin/rustc'), RUSTDOC=str(compiler / 'bin/rustdoc'),
+    configured = dict(
         RUSTC_WRAPPER='', RUSTC_WORKSPACE_WRAPPER='',
-        MIRI_SYSROOT=str(sysroot), MIRI_LIB_SRC=str(compiler / 'lib/rustlib/src/rust/library'),
+        MIRI_SYSROOT=str(sysroot),
         MIRIFLAGS=' '.join(flags), CARGO_ENCODED_RUSTFLAGS='\x1f'.join(shlex.split(selected['rustflags'])),
         CARGO_TARGET_DIR=str(args.target_dir.resolve() if args.target_dir else destination / 'target'),
-        CARGO_BUILD_JOBS='1', CARGO_INCREMENTAL='0', CARGO_PROFILE_DEV_DEBUG='0', BASE58_REQUIRE_IFMA='1',
-        DYLD_LIBRARY_PATH=str(compiler / 'lib'), LD_LIBRARY_PATH=str(compiler / 'lib'))
+        CARGO_BUILD_JOBS=build_jobs, CARGO_INCREMENTAL='0', CARGO_PROFILE_DEV_DEBUG='0', BASE58_REQUIRE_IFMA='1')
+    if args.build_record:
+        configured.update(
+            CARGO=record['cargo'], MIRI=str(tools['miri']),
+            RUSTC=str(compiler / 'bin/rustc'), RUSTDOC=str(compiler / 'bin/rustdoc'),
+            MIRI_LIB_SRC=str(compiler / 'lib/rustlib/src/rust/library'),
+            CARGO_BUILD_JOBS='1',
+            DYLD_LIBRARY_PATH=str(compiler / 'lib'), LD_LIBRARY_PATH=str(compiler / 'lib'))
     env.update(configured)
     if args.offline:
         env['CARGO_NET_OFFLINE'] = 'true'
-    compiler_version = subprocess.run([str(compiler / 'bin/rustc'), '-vV'],
-        env=env, check=True, capture_output=True, text=True).stdout
-    cargo_version = subprocess.run([record['cargo'], '-vV'],
-        env=env, check=True, capture_output=True, text=True).stdout
-    require('commit-hash: ' + pins['compiler_commit'] in compiler_version, 'actual compiler commit changed')
-    require('commit-hash: ' + pins['cargo_commit'] in cargo_version, 'actual Cargo commit changed')
-    toolchain_files = {str(path): digest(path) for path in [compiler / 'bin/rustc', Path(record['cargo'])]}
+    if args.build_record:
+        compiler_version = subprocess.run([str(compiler / 'bin/rustc'), '-vV'],
+            env=env, check=True, capture_output=True, text=True).stdout
+        cargo_version = subprocess.run([record['cargo'], '-vV'],
+            env=env, check=True, capture_output=True, text=True).stdout
+        require('commit-hash: ' + pins['compiler_commit'] in compiler_version, 'actual compiler commit changed')
+        require('commit-hash: ' + pins['cargo_commit'] in cargo_version, 'actual Cargo commit changed')
+        toolchain_files = {str(path): digest(path) for path in [compiler / 'bin/rustc', Path(record['cargo'])]}
+        miri_prefix = [str(tools['cargo-miri']), 'miri']
+        miri_version = None
+    else:
+        compiler_version = subprocess.run(['rustc', '+' + args.toolchain, '-vV'],
+            env=env, check=True, capture_output=True, text=True).stdout
+        cargo_version = subprocess.run(['cargo', '+' + args.toolchain, '-vV'],
+            env=env, check=True, capture_output=True, text=True).stdout
+        miri_version = subprocess.run(['cargo', '+' + args.toolchain, 'miri', '--version'],
+            env=env, check=True, capture_output=True, text=True).stdout.strip()
+        toolchain_files = {}
+        miri_prefix = ['cargo', '+' + args.toolchain, 'miri']
     sysroot_manifest = sysroot_files(sysroot, selected['target']) if args.sysroot else None
-    base = [str(tools['cargo-miri']), 'miri', 'test', '--locked', '--target', selected['target'],
+    base = miri_prefix + ['test', '--locked', '--target', selected['target'],
             '--features', selected['features'] + (',cache' if args.cache else '') + (',compact' if args.compact else '')]
     commands = []
     if not args.sysroot:
-        commands.append(('setup', [str(tools['cargo-miri']), 'miri', 'setup', '--target', selected['target']], None))
+        commands.append(('setup', miri_prefix + ['setup', '--target', selected['target']], None))
     if args.suite in ['all', 'probes']:
         commands.append(('discover-probes', base + ['--test', 'miri_intrinsics', '--', '--list'], 'discover-probes'))
         commands += [(name, base + ['--test', 'miri_intrinsics', name, '--', '--exact'], 'one') for name in selected['probes']]
@@ -138,9 +163,13 @@ def main():
         if expected == 'one':
             # Expose successful-test output so an ISA-skip early return cannot hide.
             command.append('--show-output')
-    receipt = dict(build_record_sha256=digest(args.build_record), pins=pins, arch=args.arch,
+    receipt = dict(
+        interpreter='custom' if args.build_record else 'stock',
+        build_record_sha256=digest(args.build_record) if args.build_record else None,
+        pins=pins, toolchain=args.toolchain, arch=args.arch,
         cache=args.cache, compact=args.compact,
-        actual_compiler_version=compiler_version, actual_cargo_version=cargo_version, toolchain_files=toolchain_files,
+        actual_compiler_version=compiler_version, actual_cargo_version=cargo_version,
+        actual_miri_version=miri_version, toolchain_files=toolchain_files,
         alias_model=args.alias_model, seed=args.seed, suite=args.suite, environment=configured,
         coverage_sha256=digest(repository / 'ci/miri/coverage.json'), source_files=snapshots,
         plan_only=args.plan_only, commands=[], planned_commands=[item[1] for item in commands])
@@ -152,8 +181,9 @@ def main():
     for index, (name, command, expected) in enumerate(commands):
         require(shutil.disk_usage(destination).free >= args.min_free_mib * 1024**2, 'insufficient free disk')
         require(source_files(source) == snapshots, 'crate source changed during the run')
-        for tool in ['miri', 'cargo-miri']:
-            require(digest(tools[tool]) == record['artifacts'][tool]['sha256'], 'custom tool changed during the run')
+        if args.build_record:
+            for tool in ['miri', 'cargo-miri']:
+                require(digest(tools[tool]) == record['artifacts'][tool]['sha256'], 'custom tool changed during the run')
         print('Miri ' + name, flush=True)
         log = destination / f'{index:02}.log'
         start = time.monotonic()

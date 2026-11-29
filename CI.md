@@ -34,7 +34,7 @@ the cargo-fuzz and Nextest pins.
 | --- | --- | --- |
 | Rust stable | 1.99.1 ([rust-toolchain.toml](rust-toolchain.toml)) | Tests, builds, lint, property coverage, SIMD inlining |
 | Rust MSRV | 1.95 | `msrv` |
-| Rust nightly | `nightly-2026-11-08` ([ci/nightly](ci/nightly/rust-toolchain.toml)) | Miri, fuzzing, fuzz coverage, sanitizers |
+| Rust nightly | `nightly-2026-11-29` ([ci/nightly](ci/nightly/rust-toolchain.toml)) | Miri, fuzzing, fuzz coverage, sanitizers |
 | Custom Miri Cargo | `cargo_toolchain` in [pins.json](ci/miri/pins.json) | `miri_custom` |
 | cargo-nextest | 0.9.150 | Test jobs, Nextest Miri comparison |
 | cargo-hack | 0.6.45 | Feature-powerset builds and Clippy |
@@ -123,9 +123,10 @@ Codecov with an OIDC token. Jobs that upload records keep them as artifacts for
 | `simd_inlining` | Compares every out-of-line crate function of the Auto consumer library with `scripts/check_simd_inlining.txt` | x86-64 Linux; x86-64 and arm64 targets, each default, `cache` and `compact` | All |
 | `measurement_tools` | `resource-profile` tests and self-checks; native public heap accounting and timing refusal; script self-tests; documentation check | x86-64 Linux; cache off and on | All |
 | `miri_supported` | Stock Miri on portable paths and AVX2 kernels | x86-64 Linux | All |
+| `miri_x86_avx512` | Stock Miri on x86 AVX-512/IFMA/VBMI probes, kernels and buffer cases | x86-64 Linux; cache off and on; separate `compact` rows | All |
 | `miri_arm_panel` | Stock Miri on a NEON panel and forced encoder leaves | x86-64 Linux, AArch64 target | All |
-| `miri_custom` | Development Miri on all SIMD probes, kernels and buffer cases | x86-64 Linux, AArch64 and x86-64 targets; cache off and on; separate x86-64 `compact` rows | All |
-| `miri_unsupported_simd` | Stock Miri on every unsupported SIMD probe | x86-64 Linux, AArch64 and x86-64 targets | Dispatch, `extended_miri` |
+| `miri_custom` | Development Miri on AArch64 NEON probes, kernels and buffer cases | x86-64 Linux, AArch64 target; cache off and on | All |
+| `miri_unsupported_simd` | Stock Miri on unsupported AArch64 NEON probes | x86-64 Linux, AArch64 target | Dispatch, `extended_miri` |
 | `fuzz` | Careful ASan and LSan campaigns | x86-64 Linux | Dispatch, `run_fuzz` |
 | `proptest_coverage` | Runs unit and integration suites, including properties, builders, cache diagnostics and no-allocation tests; uploads coverage | x86-64 and arm64 Linux, generic CPU, cache off and on; x86-64 native CPU with cache and `compact` | Not fork pull requests |
 | `native_sanitizers` | MemorySanitizer and ThreadSanitizer on selected tests | x86-64 Linux | All |
@@ -337,6 +338,14 @@ cargo +"$nightly" miri test --target x86_64-unknown-linux-gnu --locked --lib -- 
 MIRIFLAGS='-Zmiri-strict-provenance -Zmiri-tree-borrows -Zmiri-seed=1' cargo +"$nightly" miri test --target x86_64-unknown-linux-gnu --locked --lib miri_tests::
 ```
 
+`miri_x86_avx512` runs the x86 AVX-512/IFMA/VBMI selection in
+[coverage.json](ci/miri/coverage.json) on stock nightly Miri (`--toolchain`),
+with both cache policies, both alias models and separate `compact` kernel rows:
+
+```sh
+python3 scripts/run_custom_miri.py --toolchain "$nightly" --source . --output NEW_RUN_DIR --arch x86 --alias-model tree --seed 1 --suite all
+```
+
 `miri_arm_panel` interprets generic AArch64. CI also installs `gcc-aarch64-linux-gnu`.
 
 ```sh
@@ -348,7 +357,7 @@ cargo +"$nightly" miri test --target aarch64-unknown-linux-gnu --locked --featur
 ```
 
 `miri_custom` builds the [development interpreter](ci/miri/README.md) and runs
-the exact selection in [coverage.json](ci/miri/coverage.json). The workflow
+the AArch64 NEON selection in [coverage.json](ci/miri/coverage.json). The workflow
 installs `rustup-toolchain-install-master` 1.12.2 and the pinned compiler into an
 isolated Rustup home, then runs the two scripts below. `MIRI_CHECKOUT` is a clean
 checkout of the pinned Miri commit. `COMPILER_SYSROOT` is the sysroot of the
@@ -358,23 +367,20 @@ directories must not exist.
 
 ```sh
 python3 scripts/build_custom_miri.py --source MIRI_CHECKOUT --compiler COMPILER_SYSROOT --cargo "$(rustup which --toolchain "$(jq -r .cargo_toolchain ci/miri/pins.json)" cargo)" --output NEW_BUILD_DIR
-python3 scripts/run_custom_miri.py --build-record NEW_BUILD_DIR/build.json --source . --output NEW_RUN_DIR --arch x86 --alias-model tree --seed 1 --suite all
+python3 scripts/run_custom_miri.py --build-record NEW_BUILD_DIR/build.json --source . --output NEW_RUN_DIR --arch arm --alias-model tree --seed 1 --suite all
 ```
 
-The CI matrix uses `--arch arm` and `--arch x86`, each with and without `--cache`.
-Each row then runs `--suite kernels` with `--alias-model stacked --seed 7`.
-Separate x86 rows, with and without `--cache`, run only the kernels with
-`--compact` under both alias models; the first of these builds the sysroot.
+The CI matrix uses `--arch arm`, with and without `--cache`. Each row then runs
+`--suite kernels` with `--alias-model stacked --seed 7`.
 `build_custom_miri.py --prepare-only` validates the source and patch without a
 build. `run_custom_miri.py --plan-only` writes the planned commands to `run.json`
 without running them.
 
-`miri_unsupported_simd` runs every stock-Miri probe that lacks a shim. A nonzero
-exit is expected:
+`miri_unsupported_simd` runs the stock-Miri AArch64 NEON probes that still lack
+upstream shims. A nonzero exit is expected:
 
 ```sh
 sh scripts/miri-extended.sh arm
-sh scripts/miri-extended.sh x86
 ```
 
 `BASE58_MIRI_TOOLCHAIN`, `BASE58_CARGO_MIRI`, `BASE58_MIRI_LOG_DIR` and
@@ -592,8 +598,8 @@ that this token opens do not start CI; close and reopen them to run the checks.
 | [`scripts/resource_report.py`](scripts/resource_report.py) | Builds/runs internal resource workers and counts public-consumer heap | `build`, `run`, `public-heap`, `fingerprint`, `self-test` | `portability`, `measurement_tools` |
 | [`scripts/run_native_sanitizer.py`](scripts/run_native_sanitizer.py) | MemorySanitizer and ThreadSanitizer driver | `--self-test` | `native_sanitizers` |
 | [`scripts/build_custom_miri.py`](scripts/build_custom_miri.py) | Builds the development Miri from the pinned source and patch | `--prepare-only` | `miri_custom` |
-| [`scripts/run_custom_miri.py`](scripts/run_custom_miri.py) | Runs the exact custom-Miri selection, one process per test | `--plan-only` | `miri_custom` |
-| [`scripts/miri-extended.sh`](scripts/miri-extended.sh) | Runs each unsupported SIMD probe under stock Miri | `arm`, `x86` | `miri_unsupported_simd` |
+| [`scripts/run_custom_miri.py`](scripts/run_custom_miri.py) | Runs the exact Miri selection on stock (`--toolchain`) or development (`--build-record`) Miri, one process per test | `--plan-only` | `miri_x86_avx512`, `miri_custom` |
+| [`scripts/miri-extended.sh`](scripts/miri-extended.sh) | Runs each declared SIMD probe under stock Miri | `arm`, `x86` | `miri_unsupported_simd` (`arm`) |
 | [`scripts/kani_guard.py`](scripts/kani_guard.py) | Runs a command with a Z3 shim that stops Z3 when its verifier exits; keeps records in a new temporary directory | `-- COMMAND` | `proofs`, `proofs_open` |
 | [`scripts/kani-production.sh`](scripts/kani-production.sh) | Required tiny-path and alphabet harnesses | Extra `cargo kani` arguments | `proofs` |
 | [`scripts/kani-open.sh`](scripts/kani-open.sh) | Open obligations; exits nonzero | None | `proofs_open` |

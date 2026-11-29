@@ -232,14 +232,15 @@ atomic fences or inline assembly; its results supplement the other checks.
 ## Miri
 
 Supported tests use strict provenance; selected paths also run with Tree Borrows
-and a different seed. They cover portable recursive/prepared/wrapped arithmetic,
-fixed encoders, exact scratch, supported SSE4.1/AVX2/NEON panel operations and
-AVX2 Matrix parsing.
+and a different seed. Stock `nightly-2026-11-29` Miri covers portable
+recursive/prepared/wrapped arithmetic, fixed encoders, exact scratch, supported
+SSE4.1/AVX2/NEON panel operations, AVX2 Matrix parsing, and all nine x86
+AVX-512/IFMA/VBMI probes, kernels (including `compact`) and buffer cases across
+both cache policies and both alias models.
 Miri executes MIR: it does not verify LLVM auto-vectorization or emitted native
 instructions. Native sanitizer and oracle tests remain necessary.
 
-Twelve LLVM intrinsics lack shims in stock `nightly-2026-10-26`. A direct run of
-all 15 probes confirmed these failures; the other three permutation probes pass.
+Six AArch64 NEON LLVM intrinsics still lack shims in stock `nightly-2026-11-29`:
 
 | Target | Missing intrinsic |
 | --- | --- |
@@ -249,31 +250,27 @@ all 15 probes confirmed these failures; the other three permutation probes pass.
 | AArch64 | `llvm.aarch64.neon.tbx1.v16i8` |
 | AArch64 | `llvm.aarch64.neon.tbx4.v16i8` |
 | AArch64 | `llvm.aarch64.neon.shsub.v4i32` |
-| x86 | `llvm.x86.avx512.psrlv.q.512` |
-| x86 | `llvm.x86.avx512.psllv.q.512` |
-| x86 | `llvm.x86.avx512.vpmadd52l.uq.512` |
-| x86 | `llvm.x86.avx512.vpmadd52h.uq.512` |
-| x86 | `llvm.x86.avx512.vpermi2var.d.512` |
-| x86 | `llvm.x86.avx512.vpermi2var.qi.256` |
 
-[Minimal probes](tests/miri_intrinsics.rs) isolate them. The workflow's
-`extended_miri` input runs [all probes](scripts/miri-extended.sh) and reports the
-unsupported-intrinsic failures. It is off for normal CI.
+[Minimal probes](tests/miri_intrinsics.rs) isolate them (along with the nine x86
+probes now verified on stock Miri). The workflow's `extended_miri` input runs the
+unsupported AArch64 probes through [miri-extended.sh](scripts/miri-extended.sh)
+and reports the missing shims. It is off for normal CI.
 
-The [pinned development interpreter](ci/miri/README.md) supplies these shims
-without changing library dependencies. Its reviewed patch preserves the
-maintainer's shift, permutation, table-lookup and IFMA implementations, and adds
+The [pinned development interpreter](ci/miri/README.md) supplies the missing
+AArch64 NEON shims without changing library dependencies. Its reviewed patch
+preserves the maintainer's shift and table-lookup implementations, and adds
 signed halving subtraction for NEON NTT. Signed extrema and negative odd
 differences agree with native ARM execution. Custom-interpreter results remain
-separate from stock results. Its runner checks exact test selection and splits
+separate from stock results. The runner checks exact test selection and splits
 all 14 original buffer cases across processes to bound interpreter memory.
 
-In the custom-interpreter jobs, Tree Borrows covers full ARM/x86 suites under both cache
-policies; Stacked Borrows covers kernels. Compact x86 kernels run under both
-models and policies. All 14 buffer cases run separately; no ISA-skip output is
+In `miri_x86_avx512` (stock Miri) and `miri_custom` (development Miri, AArch64),
+Tree Borrows covers full suites under both cache policies and Stacked Borrows
+covers kernels; `compact` x86 kernels run under both models and policies on stock
+Miri. All 14 buffer cases run separately; no ISA-skip output is
 accepted. SIMD multiplication uses owned tables; native oracle and cache-history
 tests supply broader shared-transform coverage. These are concrete executions,
-not native x86 execution or complete-domain proofs.
+not native hardware execution or complete-domain proofs.
 
 ## Kani proofs
 
@@ -330,8 +327,9 @@ not refresh a prior result. For performance and memory work, use the separate
 
 ## Remaining work
 
-1. Upstream the twelve missing Miri shims. Keep stock and development-interpreter
-   results separate, including strict provenance and both alias models.
+1. Upstream the six remaining AArch64 NEON Miri shims. Keep stock and
+   development-interpreter results separate, including strict provenance and both
+   alias models.
 2. Discharge the wider Kani obligations through further decomposition. There is
    no arbitrary-length end-to-end proof of each backend.
 3. Complete the default full-width native ASan stages. Repair or

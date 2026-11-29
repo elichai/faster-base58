@@ -44,10 +44,15 @@ class CoverageGuardTests(unittest.TestCase):
             '#!/usr/bin/env python3\n'
             'import json, os, pathlib, sys\n'
             'name = pathlib.Path(sys.argv[0]).name\n'
-            'if name == "cargo":\n'
+            'args = sys.argv[1:]\n'
+            'if args and args[0].startswith("+"):\n'
+            '    args = args[1:]\n'
+            'if name == "cargo" and (not args or args[0] != "miri"):\n'
             '    print("commit-hash: " + os.environ["FAKE_CARGO_COMMIT"])\n'
             'elif name in ["rustc", "miri"]:\n'
             '    print("commit-hash: " + os.environ["FAKE_RUSTC_COMMIT"])\n'
+            'elif args[:2] == ["miri", "--version"]:\n'
+            '    print("miri 0.1.0 (stock-fixture)")\n'
             'else:\n'
             '    with open(os.environ["FAKE_CALLS"], "a") as out:\n'
             '        out.write(json.dumps(sys.argv[1:]) + "\\n")\n'
@@ -71,11 +76,13 @@ class CoverageGuardTests(unittest.TestCase):
         self.record.write_text(json.dumps(dict(pins=self.pins, prepared_only=False,
             compiler=str(self.compiler), cargo=str(self.compiler / 'bin/cargo'), artifacts=artifacts)))
 
-    def run_fixture(self, suite, listed, zero=False, skip=None, plan_only=False, compact=False):
+    def run_fixture(self, suite, listed, zero=False, skip=None, plan_only=False, compact=False, toolchain=None):
         (self.fixture / 'ci/miri/coverage.json').write_text(json.dumps(self.coverage))
         env = os.environ.copy()
         env.update(FAKE_CARGO_COMMIT=self.pins['cargo_commit'], FAKE_RUSTC_COMMIT=self.pins['compiler_commit'],
             FAKE_CALLS=str(self.calls), FAKE_LIST='|'.join(listed))
+        if toolchain:
+            env['PATH'] = str(self.compiler / 'bin') + os.pathsep + env.get('PATH', '')
         if zero:
             env['FAKE_ZERO'] = '1'
         else:
@@ -84,8 +91,9 @@ class CoverageGuardTests(unittest.TestCase):
             env['FAKE_SKIP'] = skip
         else:
             env.pop('FAKE_SKIP', None)
+        selector = ['--toolchain', toolchain] if toolchain else ['--build-record', str(self.record)]
         command = [sys.executable, '-B', '-O', str(self.fixture / 'scripts/run_custom_miri.py'),
-            '--build-record', str(self.record), '--source', str(self.source),
+            *selector, '--source', str(self.source),
             '--output', str(self.root / 'result'), '--arch', 'x86', '--suite', suite,
             '--sysroot', str(self.sysroot)]
         if plan_only:
@@ -99,6 +107,32 @@ class CoverageGuardTests(unittest.TestCase):
         else:
             self.assertNotEqual(child.returncode, 0, (stdout, stderr, str(self.root)))
         return stderr.decode()
+
+    def test_stock_toolchain_plans_compact_kernels_without_custom_build(self):
+        self.run_fixture('kernels', [], plan_only=True, compact=True, toolchain='nightly-2026-11-29')
+        result = json.loads((self.root / 'result/run.json').read_text())
+        self.assertEqual(result['interpreter'], 'stock')
+        self.assertEqual(result['toolchain'], 'nightly-2026-11-29')
+        self.assertIsNone(result['build_record_sha256'])
+        self.assertEqual(result['actual_miri_version'], 'miri 0.1.0 (stock-fixture)')
+        self.assertEqual(result['environment']['BASE58_REQUIRE_IFMA'], '1')
+        commands = result['planned_commands']
+        self.assertTrue(commands)
+        for command in commands:
+            self.assertEqual(command[:3], ['cargo', '+nightly-2026-11-29', 'miri'])
+            features = command[command.index('--features') + 1].split(',')
+            self.assertIn('compact', features)
+            self.assertIn('__internals', features)
+
+    def test_stock_toolchain_rejects_isa_skip(self):
+        self.coverage['x86']['probes'] = ['x86::probe']
+        self.run_fixture('probes', ['x86::probe'], skip='skipped: no AVX-512 IFMA',
+                         toolchain='nightly-2026-11-29')
+        result = json.loads((self.root / 'result/run.json').read_text())
+        self.assertEqual(result['interpreter'], 'stock')
+        row = result['commands'][-1]
+        self.assertFalse(row['passed'])
+        self.assertEqual(row['skip_messages'], ['skipped: no AVX-512 IFMA'])
 
     def test_compact_feature_reaches_every_planned_kernel(self):
         self.run_fixture('kernels', [], plan_only=True, compact=True)
