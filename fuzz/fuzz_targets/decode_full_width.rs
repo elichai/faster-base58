@@ -33,7 +33,7 @@ fuzz_target!(init: isa::init(), |raw: &[u8]| {
     support::check_decoder(
         "public-invalid-bytes",
         |input: &[u8], output: &mut [u8]| {
-            faster_base58::Decoder::bitcoin()
+            faster_base58::Base58::bitcoin()
                 .decode(input)
                 .onto(output)
                 .map(|bytes| bytes.len())
