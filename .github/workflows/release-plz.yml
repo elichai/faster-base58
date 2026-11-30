@@ -21,11 +21,29 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-          persist-credentials: false
+          persist-credentials: true
       - run: rustc -vV
-      - uses: release-plz/action@66b324fd6c72d05d2a08568492ecdd62bfb8a62b # v0.5.148
+      - id: release-plz
+        uses: release-plz/action@66b324fd6c72d05d2a08568492ecdd62bfb8a62b # v0.5.148
         with:
           command: release-pr
         env:
           # shortcut: token-authored release PRs skip CI, close/reopen them to run checks
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Sync standalone Cargo.lock files on the release PR
+        if: steps.release-plz.outputs.pr != ''
+        env:
+          PR_HEAD_BRANCH: ${{ fromJSON(steps.release-plz.outputs.pr).head_branch }}
+        run: |
+          set -euo pipefail
+          git fetch origin "$PR_HEAD_BRANCH"
+          git checkout -B "$PR_HEAD_BRANCH" "origin/$PR_HEAD_BRANCH"
+          cargo update --offline --manifest-path fuzz/Cargo.toml -p faster-base58
+          cargo update --offline --manifest-path tools/resource-profile/Cargo.toml -p faster-base58
+          if ! git diff --quiet -- fuzz/Cargo.lock tools/resource-profile/Cargo.lock; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add fuzz/Cargo.lock tools/resource-profile/Cargo.lock
+            git commit -m "chore: sync standalone Cargo.lock files"
+            git push origin "HEAD:$PR_HEAD_BRANCH"
+          fi
