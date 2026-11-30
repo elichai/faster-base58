@@ -24,7 +24,7 @@ use crate::mul::{add_assign, fold_wrapped, sub_assign};
 /// Divisors of at most this many limbs get their reciprocal by schoolbook division.
 const RECIP_BASECASE: usize = 16;
 
-#[cfg(any(not(feature = "cache"), test, feature = "__internals", kani))]
+#[cfg(any(test, feature = "__internals", kani))]
 pub(crate) mod karatsuba {
     /// Inputs of more than this many bytes use divide and conquer, with leaves of at most
     /// [`DC_LEAF`] chunks, when multiplying with Karatsuba. Tuned on an M5 Pro
@@ -143,7 +143,7 @@ pub(crate) type BestLeaf = core::cfg_select! {
     _ => horner::HornerLeaf,
 };
 
-#[cfg(any(not(feature = "cache"), test, feature = "__internals", kani))]
+#[cfg(any(test, feature = "__internals", kani))]
 pub(crate) use horner::HornerLeaf;
 
 #[cfg(any(

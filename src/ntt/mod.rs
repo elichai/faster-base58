@@ -83,10 +83,7 @@ const IFMA_PREPARED_THRESHOLD: usize = if cfg!(feature = "cache") { 640 } else {
 /// and on Wasm only from about 3 KiB (`simd128`) or 4.3 KiB (scalar).
 #[cfg(any(not(feature = "cache"), test, feature = "__internals"))]
 pub(crate) const ENCODE_THRESHOLD: usize = core::cfg_select! {
-    any(
-        all(target_arch = "aarch64", target_endian = "little", target_feature = "neon"),
-        target_arch = "wasm32"
-    ) => radix::MIN_BYTES,
+    target_arch = "wasm32" => radix::MIN_BYTES,
     _ => 4096,
 };
 #[cfg(any(

@@ -440,8 +440,17 @@ fn digits(cols: &[u64], out: &mut [[u8; 4]]) {
     }
 }
 
+#[cfg(all(
+    any(all(feature = "alloc", not(feature = "cache")), test, kani),
+    target_arch = "aarch64",
+    target_endian = "little",
+    target_feature = "neon"
+))]
+pub(crate) use neon::digits_u32;
+
 /// The four characters of a column below 58^4, most significant first.
 #[cfg(any(
+    feature = "alloc",
     feature = "cache",
     test,
     feature = "__internals",
@@ -453,7 +462,7 @@ fn digits(cols: &[u64], out: &mut [[u8; 4]]) {
     ))
 ))]
 #[inline(always)]
-pub(super) fn four_digits(c: u64) -> [u8; 4] {
+pub(crate) fn four_digits(c: u64) -> [u8; 4] {
     debug_assert!(c < COL_BASE);
     let c = c as u32;
     let [a, b] = CHAR_PAIRS[(c / 3364) as usize];

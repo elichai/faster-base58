@@ -114,15 +114,23 @@ const _: () = TABLE_64.check(64);
 core::cfg_select! {
     all(target_arch = "x86_64", target_feature = "sse2") => {
         pub(crate) use super::x86::{encode_fixed_32 as encode_32, encode_fixed_64 as encode_64};
+        #[cfg(any(feature = "alloc", test, kani))]
+        pub(crate) use super::x86::columns_64;
     }
     all(target_arch = "aarch64", target_endian = "little", target_feature = "neon") => {
         pub(crate) use super::neon::{encode_fixed_32 as encode_32, encode_fixed_64 as encode_64};
+        #[cfg(any(feature = "alloc", test, kani))]
+        pub(crate) use super::neon::columns_64;
     }
     all(target_arch = "wasm32", target_feature = "simd128") => {
         pub(crate) use super::wasm::{encode_fixed_32 as encode_32, encode_fixed_64 as encode_64};
+        #[cfg(any(feature = "alloc", test, kani))]
+        pub(crate) use super::wasm::columns_64;
     }
     _ => {
         pub(crate) use self::portable::{encode_32_portable as encode_32, encode_64_portable as encode_64};
+        #[cfg(any(feature = "alloc", test, kani))]
+        pub(crate) use self::portable::columns_64_portable as columns_64;
     }
 }
 
@@ -198,6 +206,7 @@ fn column(t: u64, q: u32) -> u32 {
 
 /// [`carry`], returning the carried columns.
 #[cfg(any(
+    feature = "alloc",
     all(target_arch = "x86_64", target_feature = "sse2"),
     all(
         target_arch = "aarch64",
@@ -205,7 +214,8 @@ fn column(t: u64, q: u32) -> u32 {
         target_feature = "neon"
     ),
     all(target_arch = "wasm32", target_feature = "simd128"),
-    test
+    test,
+    kani
 ))]
 #[inline(always)]
 pub(super) fn carry_serial<const C: usize>(t: &[u64; C], r: usize) -> [u32; C] {
@@ -230,6 +240,7 @@ pub(super) fn carry_serial<const C: usize>(t: &[u64; C], r: usize) -> [u32; C] {
 /// The chain is about `r / K` divisions instead of `r`. Requires at least two columns per
 /// segment.
 #[cfg(any(
+    feature = "alloc",
     all(target_arch = "x86_64", target_feature = "sse2"),
     all(
         target_arch = "aarch64",
@@ -237,7 +248,8 @@ pub(super) fn carry_serial<const C: usize>(t: &[u64; C], r: usize) -> [u32; C] {
         target_feature = "neon"
     ),
     all(target_arch = "wasm32", target_feature = "simd128"),
-    test
+    test,
+    kani
 ))]
 #[inline(always)]
 pub(super) fn carry_split<const C: usize, const K: usize>(
@@ -362,7 +374,7 @@ mod verification {
 /// segments, on which it falls back: their base-58^4 digit above the segment's first
 /// column is zero, so the carry from below takes that column to 58^4.
 #[cfg(test)]
-pub(super) fn split_fallbacks(
+pub(crate) fn split_fallbacks(
     rng: &mut rand_xoshiro::Xoshiro256PlusPlus,
     k: usize,
     count: usize,
@@ -592,6 +604,20 @@ mod tests {
         Xoshiro256PlusPlus::seed_from_u64(64).fill_bytes(&mut x);
         x[0] |= 1;
         assert_eq!(split_matches_all(&x), [true; 5]);
+    }
+
+    /// `columns_64` matches the plain-Rust implementation, including carry-split fallbacks.
+    #[test]
+    fn columns_64_matches_portable() {
+        let mut rng = Xoshiro256PlusPlus::seed_from_u64(48);
+        let mut inputs: Vec<[u8; 64]> = (0..1000)
+            .map(|_| core::array::from_fn::<u8, 64, _>(|_| rng.next_u32() as u8))
+            .collect();
+        inputs.extend([[0u8; 64], [0xFFu8; 64]]);
+        inputs.extend(split_fallbacks(&mut rng, 4, 20));
+        for x in inputs {
+            assert_eq!(columns_64(&x), portable::columns_64_portable(&x), "{x:?}");
+        }
     }
 
     /// The NEON column kernel against the plain-Rust one.

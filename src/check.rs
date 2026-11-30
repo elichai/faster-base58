@@ -78,15 +78,9 @@ pub(crate) fn encode(
             crate::encode::matrix::entry::encode_staged(zeros, total, output)
         }
         #[cfg(all(feature = "alloc", not(feature = "cache")))]
-        EncodeBackend::Karatsuba { leaf } => {
+        EncodeBackend::Stack => {
             preflight(output)?;
-            crate::encode::dc::encode_staged::<crate::encode::dc::HornerLeaf>(
-                zeros,
-                total,
-                output,
-                &mut crate::dc::Karatsuba,
-                leaf,
-            )
+            crate::encode::stack::encode_staged(zeros, total, output)
         }
         #[cfg(feature = "alloc")]
         EncodeBackend::Ntt => {

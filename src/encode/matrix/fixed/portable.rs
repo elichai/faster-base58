@@ -27,6 +27,48 @@ pub fn encode_64_portable(x: &[u8; 64], out: &mut [u8]) -> Result<usize, BufferT
     })
 }
 
+/// Converts 64 big-endian bytes into 22 carried base-58^4 columns (indices 22..24 are
+/// zero) using plain-Rust column sums and segmented carry.
+#[cfg(any(
+    test,
+    kani,
+    all(
+        feature = "alloc",
+        not(all(target_arch = "wasm32", target_feature = "simd128")),
+        not(all(
+            target_arch = "aarch64",
+            target_endian = "little",
+            target_feature = "neon"
+        ))
+    )
+))]
+pub(crate) fn columns_64_portable(x: &[u8; 64]) -> [u32; 24] {
+    let t = cols(x, &super::TABLE_64);
+    let r = crate::encode::max_encoded_len(64).div_ceil(4);
+    match super::carry_split::<24, 4>(&t, r) {
+        Some(c) => c,
+        None => carry_cold(&t, r),
+    }
+}
+
+#[cfg(any(
+    test,
+    kani,
+    all(
+        feature = "alloc",
+        not(all(target_arch = "wasm32", target_feature = "simd128")),
+        not(all(
+            target_arch = "aarch64",
+            target_endian = "little",
+            target_feature = "neon"
+        ))
+    )
+))]
+#[cold]
+fn carry_cold(t: &[u64; 24], r: usize) -> [u32; 24] {
+    super::carry_serial(t, r)
+}
+
 /// The column sums `Σ w[k] rows[k][j]` of `x`'s words.
 #[inline(always)]
 pub(in crate::encode::matrix) fn cols<const N: usize, const W: usize, const C: usize>(

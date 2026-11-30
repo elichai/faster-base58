@@ -154,7 +154,20 @@ pub trait Multiplier {
 }
 
 core::cfg_select! {
-    any(not(feature = "cache"), test, feature = "__internals", kani) => {
+    any(
+        test,
+        feature = "__internals",
+        kani,
+        all(
+            not(feature = "cache"),
+            not(target_arch = "wasm32"),
+            not(all(
+                target_arch = "aarch64",
+                target_endian = "little",
+                target_feature = "neon"
+            ))
+        )
+    ) => {
         /// [`mul::mul`] as a [`Multiplier`].
         pub(crate) struct Karatsuba;
 

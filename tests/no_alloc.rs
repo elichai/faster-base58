@@ -679,6 +679,48 @@ fn owned_ntt_tables_use_one_allocation_per_prime() {
     assert_eq!(calls[2], 0, "fixed table storage must not reallocate");
 }
 
+#[cfg(all(feature = "alloc", not(feature = "cache")))]
+#[test]
+fn medium_stack_encoding_does_not_allocate() {
+    use faster_base58::Base58;
+    let max_bytes = if cfg!(all(target_arch = "wasm32", target_feature = "simd128")) {
+        768
+    } else if cfg!(target_arch = "wasm32") {
+        3072
+    } else {
+        4096
+    };
+    for len in [112, 128, 256, 512, 513, 768, 1024, 2048, 3072, 4096] {
+        if len > max_bytes {
+            continue;
+        }
+        let input = vec![0xA5; len];
+        let want = bs58::encode(&input).into_string();
+        let mut out = vec![0x5A; want.len() + 8];
+        let text = without_allocations(|| Base58::bitcoin().encode(&input).onto(&mut out)).unwrap();
+        assert_eq!(text, want);
+        assert!(out[want.len()..].iter().all(|&b| b == 0x5A));
+
+        #[cfg(feature = "check")]
+        if len + 5 <= max_bytes {
+            for version in [None, Some(0), Some(42)] {
+                let codec = version.map_or(Base58::bitcoin().with_check(), |v| {
+                    Base58::bitcoin().with_check_version(v)
+                });
+                let expected = match version {
+                    Some(v) => bs58::encode(&input).with_check_version(v).into_string(),
+                    None => bs58::encode(&input).with_check().into_string(),
+                };
+                let mut checked_out = vec![0x5A; expected.len() + 8];
+                let text =
+                    without_allocations(|| codec.encode(&input).onto(&mut checked_out)).unwrap();
+                assert_eq!(text, expected);
+                assert!(checked_out[expected.len()..].iter().all(|&b| b == 0x5A));
+            }
+        }
+    }
+}
+
 #[cfg(feature = "alloc")]
 #[test]
 fn empty_owned_conversions_do_not_allocate() {

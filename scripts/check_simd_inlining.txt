@@ -19,7 +19,6 @@
 <faster_base58::ntt::Ntt as faster_base58::dc::Multiplier>::prepare_power
 <faster_base58::ntt::Ntt as faster_base58::dc::Multiplier>::scratch_len
 <faster_base58::ntt::Ntt as faster_base58::dc::Multiplier>::wrap_len
-<faster_base58::ntt::Plan>::width
 <faster_base58::ntt::radix::Arithmetic>::multiply_add_inplace
 <faster_base58::ntt::radix::Arithmetic>::ntt_finish
 <faster_base58::ntt::radix::Arithmetic>::ntt_transform
@@ -56,6 +55,13 @@ faster_base58::dc::mul_add_chunks
 faster_base58::encode::dc::encode_limbs::<faster_base58::encode::dc::horner::HornerLeaf, faster_base58::ntt::Ntt>
 faster_base58::encode::dc::horner::leaf
 faster_base58::encode::dc::node::<faster_base58::encode::dc::horner::HornerLeaf, faster_base58::ntt::Ntt>
+# Stack-only medium radix D&C encoder (default !cache builds).
+faster_base58::encode::stack::carry_chunk
+faster_base58::encode::stack::convert_block
+faster_base58::encode::stack::encode_medium
+faster_base58::encode::stack::encode_small
+faster_base58::encode::stack::poly_mul
+faster_base58::encode::stack::write_base4
 
 [cache]
 <<std::sync::once::Once>::call_once_force<<std::sync::once_lock::OnceLock<faster_base58::encode::matrix::table::Table>>::initialize<<std::sync::once_lock::OnceLock<faster_base58::encode::matrix::table::Table>>::get_or_init<faster_base58::encode::matrix::table::cached::get::{closure#1}::{closure#0}>::{closure#0}, !>::{closure#0}>::{closure#0} as core::ops::function::FnOnce<(&std::sync::once::OnceState,)>>::call_once::{shim:vtable#0}
@@ -159,30 +165,27 @@ faster_base58::mul_ifma::avx512::kernel_tf::<5>
 faster_base58::mul_ifma::avx512::kernel_tf::<6>
 faster_base58::mul_ifma::avx512::kernel_tf::<7>
 faster_base58::mul_ifma::avx512::kernel_tf::<8>
-# Fixed 64-byte encoders and the cold carry fallback.
+# Fixed 64-byte encoders, column extractors and cold carry fallbacks.
+faster_base58::encode::matrix::x86::carry_cold
+faster_base58::encode::matrix::x86::carry_serial_cold
+faster_base58::encode::matrix::x86::columns_64_avx2
+faster_base58::encode::matrix::x86::columns_64_avx512
 faster_base58::encode::matrix::x86::encode_64
 faster_base58::encode::matrix::x86::encode_64_vbmi
-faster_base58::encode::matrix::x86::carry_cold
 
 [x86_64 !cache]
+faster_base58::encode::matrix::x86::columns_64
+faster_base58::encode::stack::poly_schoolbook_avx2
+faster_base58::encode::stack::poly_schoolbook_avx512
+faster_base58::mul::fold_wrapped
 # Karatsuba decoding, which NEON builds do not reach.
 faster_base58::common::values
 faster_base58::dc::dc::<faster_base58::dc::horner::HornerLeaf, faster_base58::dc::Karatsuba>
 faster_base58::dc::decode_value::<faster_base58::dc::horner::HornerLeaf, faster_base58::dc::Karatsuba>
-faster_base58::dc::powers_in::<faster_base58::dc::Karatsuba>
 faster_base58::cpu::detect_avx2::init_get::init_inner
 faster_base58::cpu::detect_avx512f::init_get::init_inner
 faster_base58::cpu::detect_ifma::init_get::init_inner
 faster_base58::cpu::detect_vbmi::init_get::init_inner
-faster_base58::encode::dc::div_schoolbook
-faster_base58::encode::dc::divide::<faster_base58::dc::Karatsuba>
-faster_base58::encode::dc::encode_parts::<faster_base58::encode::dc::horner::HornerLeaf, faster_base58::dc::Karatsuba>
-faster_base58::encode::dc::encode_limbs::<faster_base58::encode::dc::horner::HornerLeaf, faster_base58::dc::Karatsuba>
-faster_base58::encode::dc::newton::<faster_base58::dc::Karatsuba>
-faster_base58::encode::dc::node::<faster_base58::encode::dc::horner::HornerLeaf, faster_base58::dc::Karatsuba>
-faster_base58::encode::dc::recip_scratch_len::<faster_base58::dc::Karatsuba>
-faster_base58::encode::dc::reciprocal::<faster_base58::dc::Karatsuba>
-faster_base58::encode::dc::load
 
 [x86_64 !compact]
 # IFMA kernel widths above 8, which `compact` does not build.
@@ -226,6 +229,9 @@ faster_base58::ntt::neon::pair
 faster_base58::ntt::neon::pointwise
 faster_base58::ntt::neon::square
 faster_base58::encode::matrix::neon::carry_cold
+
+[aarch64 !cache]
+faster_base58::encode::matrix::neon::columns_64
 
 [aarch64 cache]
 faster_base58::dc::dc::<faster_base58::dc::matrix_leaf::MatrixLeaf, faster_base58::ntt::Ntt>
