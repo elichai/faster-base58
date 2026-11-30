@@ -1,6 +1,6 @@
-//! Same-binary comparison of the forced base-58³ multiplication tree (`encode_radix`)
+//! Same-binary comparison of the forced base-58⁵ multiplication tree (`encode_radix`)
 //! with the forced division tree (`encode_ntt_cached`), for tuning the radix route's
-//! utilization rule. A third arm runs the division tree again as an A/A control.
+//! size threshold. A third arm runs the division tree again as an A/A control.
 //!
 //! Each round times one block (at least `BLOCK_MS`, default 10 ms) per arm, rotating the
 //! arm order. A row reports the median and range of the per-round ratios against the

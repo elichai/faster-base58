@@ -146,7 +146,7 @@ pub(crate) fn decode_value(
 }
 
 /// Large encoding with NTT multiplication. NEON, x86 AVX2/AVX-512 and Wasm use a multiplication
-/// tree in base 58^3 when transform padding and input size favor it. Other cases retain
+/// tree in base 58^5 when the input size is within its range. Other cases retain
 /// the division tree and feature-selected leaves. Both routes retain twiddles
 /// through log18 with `cache`; larger twiddles are owned per call. Powers,
 /// prepared transforms and scratch remain local to the conversion.
@@ -960,6 +960,7 @@ fn transform(
 /// least 64 points: folding an operand into fewer, and summing the larger piece's blocks
 /// into them in `pair` or [`crt()`], are long chains of dependent additions. An 8-point
 /// rest made products just above a power of two about 10% slower (measured).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Plan {
     nega: [usize; 2],
     k: usize,
@@ -968,7 +969,12 @@ struct Plan {
 
 impl Plan {
     fn new(len: usize) -> Self {
-        let p = (2 * len).next_multiple_of(8);
+        Self::for_points(2 * len)
+    }
+
+    /// Transform plan for a product of `coeffs` coefficients.
+    fn for_points(coeffs: usize) -> Self {
+        let p = coeffs.max(8).next_multiple_of(8);
         let top = 1 << p.ilog2();
         let cyc = |r: usize| r.next_power_of_two().max(64);
         if p > top && cyc(p - top) < top {
@@ -999,6 +1005,22 @@ impl Plan {
     /// Coefficients the pieces cover: at least `2 len`, at most `L`.
     fn width(&self) -> usize {
         self.nega().iter().sum::<usize>() + self.cyc
+    }
+
+    /// Length of the largest transform piece in this plan.
+    #[cfg(any(
+        test,
+        feature = "__internals",
+        all(
+            target_arch = "aarch64",
+            target_endian = "little",
+            target_feature = "neon"
+        ),
+        all(target_arch = "x86_64", target_feature = "sse2"),
+        target_arch = "wasm32"
+    ))]
+    fn max_piece(&self) -> usize {
+        if self.k == 0 { self.cyc } else { self.nega[0] }
     }
 }
 

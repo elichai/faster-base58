@@ -23,8 +23,6 @@
 <faster_base58::ntt::radix::Arithmetic>::ntt_finish
 <faster_base58::ntt::radix::Arithmetic>::ntt_transform
 <faster_base58::ntt::tables::Tables>::new
-<faster_base58::ntt::tables::Twiddles>::new
-core::ptr::drop_glue::<[faster_base58::ntt::tables::Twiddles; 2]>
 core::ptr::drop_glue::<faster_base58::ntt::Ntt>
 faster_base58::common::invalid
 faster_base58::dc::powers_in::<faster_base58::ntt::Ntt>
@@ -42,6 +40,7 @@ faster_base58::ntt::mul_with_limit
 faster_base58::ntt::pieces::{closure#1}
 faster_base58::ntt::pieces::{closure#1}::{closure#0}
 faster_base58::ntt::radix::convert
+faster_base58::ntt::radix::fold_cyclic
 faster_base58::ntt::radix::leaf_into
 faster_base58::ntt::radix::schoolbook_add
 faster_base58::ntt::tables::fill_dyadic
@@ -68,6 +67,7 @@ faster_base58::encode::stack::write_base4
 <<std::sync::once::Once>::call_once_force<<std::sync::once_lock::OnceLock<faster_base58::matrix::table::Table>>::initialize<<std::sync::once_lock::OnceLock<faster_base58::matrix::table::Table>>::get_or_init<faster_base58::matrix::table::cached::get::{closure#1}::{closure#0}>::{closure#0}, !>::{closure#0}>::{closure#0} as core::ops::function::FnOnce<(&std::sync::once::OnceState,)>>::call_once::{shim:vtable#0}
 <<std::sync::once::Once>::call_once_force<<std::sync::once_lock::OnceLock<faster_base58::ntt::tables::Tables>>::initialize<<std::sync::once_lock::OnceLock<faster_base58::ntt::tables::Tables>>::get_or_init<<faster_base58::ntt::tables::Tables>::cached::{closure#0}::{closure#0}>::{closure#0}, !>::{closure#0}>::{closure#0} as core::ops::function::FnOnce<(&std::sync::once::OnceState,)>>::call_once::{shim:vtable#0}
 <alloc::raw_vec::RawVec<faster_base58::matrix::table::Panel>>::grow_one
+core::ptr::drop_glue::<faster_base58::ntt::tables::Tables>
 <faster_base58::encode::matrix::table::Table>::new
 <faster_base58::matrix::table::Table>::new
 <std::sync::once::Once>::call_once_force::<<std::sync::once_lock::OnceLock<faster_base58::encode::matrix::table::Table>>::initialize<<std::sync::once_lock::OnceLock<faster_base58::encode::matrix::table::Table>>::get_or_init<faster_base58::encode::matrix::table::cached::get::{closure#1}::{closure#0}>::{closure#0}, !>::{closure#0}>::{closure#0}
@@ -152,9 +152,6 @@ faster_base58::ntt::portable::kernels::pair
 faster_base58::ntt::portable::kernels::pointwise
 faster_base58::ntt::portable::kernels::square
 faster_base58::ntt::portable::load_add
-# The radix encoder's two-prime Garner step: target-feature entry points.
-faster_base58::ntt::avx512::z::garner_two
-faster_base58::ntt::x86::garner_two_avx2
 # IFMA products: the entry point and the kernel widths it selects by pointer.
 faster_base58::mul_ifma::avx512::mul_tf
 faster_base58::mul_ifma::avx512::kernel_tf::<1>
