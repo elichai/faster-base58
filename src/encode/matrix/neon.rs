@@ -6,7 +6,7 @@ use core::arch::aarch64::*;
 
 use super::COL_BASE;
 use super::fixed::{self, Table, words};
-#[cfg(any(feature = "cache", test, feature = "__internals", kani))]
+#[cfg(any(feature = "alloc", test, feature = "__internals", kani))]
 use super::four_digits;
 use crate::BufferTooSmall;
 use crate::common::ALPHABET;
@@ -17,6 +17,14 @@ pub(crate) fn encode_fixed_32(x: &[u8; 32], output: &mut [u8]) -> Result<usize, 
     fixed::encode(x, output, |x, o| {
         fixed::chars(x, o, |x| cols(x, &fixed::TABLE_32), fixed_digits)
     })
+}
+
+/// Converts 64 big-endian bytes into 22 carried base-58^4 columns (indices 22..24 are
+/// zero) with NEON column sums and segmented carry.
+#[cfg(any(feature = "alloc", test, kani))]
+pub(crate) fn columns_64(x: &[u8; 64]) -> [u32; 24] {
+    let (t, r) = (cols(x, &fixed::TABLE_64), max_encoded_len(64).div_ceil(4));
+    fixed::carry_split::<24, 4>(&t, r).unwrap_or_else(|| carry_cold(&t, r))
 }
 
 /// Fixed 64-byte encoding with the carry in four segments.
@@ -133,6 +141,28 @@ pub(super) fn digits(cols: &[u64], out: &mut [[u8; 4]]) {
     }
     for (o, &c) in out[4 * quads..].iter_mut().zip(cols[..rest].iter().rev()) {
         *o = four_digits(c);
+    }
+}
+
+/// Like [`digits`], taking carried `u32` columns directly.
+#[cfg(any(all(feature = "alloc", not(feature = "cache")), test, kani))]
+pub(crate) fn digits_u32(cols: &[u32], out: &mut [[u8; 4]]) {
+    assert_eq!(cols.len(), out.len());
+    let n = cols.len();
+    let (quads, rest) = (n / 4, n % 4);
+    // SAFETY: NEON is enabled at compile time (cfg on the module). Step `g < quads` reads
+    // `cols[n - 4 (g + 1)..n - 4 g]` and writes `out[4 g..4 g + 4]`: in bounds as
+    // `out.len() == n`.
+    unsafe {
+        let table = vld1q_u8_x4(TABLE.as_ptr());
+        let reverse = vld1q_u8(REVERSE.as_ptr());
+        for g in 0..quads {
+            let v = vld1q_u32(cols.as_ptr().add(n - 4 * (g + 1)));
+            vst1q_u8(out.as_mut_ptr().add(4 * g).cast(), chars(v, table, reverse));
+        }
+    }
+    for (o, &c) in out[4 * quads..].iter_mut().zip(cols[..rest].iter().rev()) {
+        *o = four_digits(c as u64);
     }
 }
 

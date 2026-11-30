@@ -6,7 +6,9 @@
 
 use core::arch::x86_64::*;
 
-use super::fixed::{self, TABLE_64, Table, words};
+#[cfg(test)]
+use super::fixed::Table;
+use super::fixed::{self, TABLE_64, words};
 use crate::BufferTooSmall;
 use crate::common::ALPHABET;
 use crate::encode::max_encoded_len;
@@ -29,6 +31,102 @@ pub(crate) fn encode_fixed_64(x: &[u8; 64], output: &mut [u8]) -> Result<usize, 
     fixed::portable::encode_64_portable(x, output)
 }
 
+/// Converts 64 big-endian bytes into 22 carried base-58^4 columns (indices 22..24 are
+/// zero) using AVX-512F, AVX2, or plain-Rust column sums and segmented carry.
+#[cfg(any(feature = "alloc", test, kani))]
+pub(crate) fn columns_64(x: &[u8; 64]) -> [u32; 24] {
+    if crate::cpu::avx512f() {
+        // SAFETY: the CPU has AVX-512F.
+        return unsafe { columns_64_avx512(x) };
+    }
+    if crate::cpu::avx2() {
+        // SAFETY: the CPU has AVX2.
+        return unsafe { columns_64_avx2(x) };
+    }
+    fixed::portable::columns_64_portable(x)
+}
+
+/// Eight-column AVX-512F column sums expanded directly into `#[target_feature]` callers
+/// so LLVM never outlines it with a 192-byte `[u64; 24]` return spill.
+macro_rules! cols_512_body {
+    ($x:expr, $t:expr, $N:expr, $W:expr, $C:expr) => {{
+        let w = words::<$N, $W>($x);
+        let t = $t;
+        let mut out = [0u64; $C];
+        let mut b = 0;
+        while 8 * b < $C {
+            let mut s = _mm512_setzero_si512();
+            let first = t.start[8 * b];
+            let mut r = first;
+            while r < $W {
+                let e = &t.rows[r][8 * b..][..8];
+                // SAFETY: `e` holds 32 bytes; the load is unaligned.
+                let e = _mm512_cvtepu32_epi64(unsafe { _mm256_loadu_si256(e.as_ptr().cast()) });
+                s = _mm512_add_epi64(s, _mm512_mul_epu32(e, _mm512_set1_epi64(w[r] as i64)));
+                r += 1;
+            }
+            // SAFETY: `8 * b + 8 <= C`, so 64 bytes at `out[8 * b]` are writable.
+            unsafe { _mm512_storeu_si512(out.as_mut_ptr().add(8 * b).cast(), s) };
+            b += 1;
+        }
+        out
+    }};
+}
+
+/// Four-column AVX2 column sums expanded directly into `#[target_feature]` callers
+/// (out of line, `encode_64` took 2.5% longer on Zen 5 with VBMI disabled).
+macro_rules! cols_avx2_body {
+    ($x:expr, $t:expr, $N:expr, $W:expr, $C:expr) => {{
+        let w = words::<$N, $W>($x);
+        let t = $t;
+        let mut out = [0u64; $C];
+        let mut b = 0;
+        while 4 * b < $C {
+            let mut s = _mm256_setzero_si256();
+            let first = t.start[4 * b];
+            let mut r = first;
+            while r < $W {
+                let e = &t.rows[r][4 * b..][..4];
+                // SAFETY: `e` holds 16 bytes; the load is unaligned.
+                let e = _mm256_cvtepu32_epi64(unsafe { _mm_loadu_si128(e.as_ptr().cast()) });
+                // `vpmuludq` multiplies the low 32 bits of each lane.
+                s = _mm256_add_epi64(s, _mm256_mul_epu32(e, _mm256_set1_epi64x(w[r] as i64)));
+                r += 1;
+            }
+            // SAFETY: `4 * b + 4 <= C`, so 32 bytes at `out[4 * b]` are writable.
+            unsafe { _mm256_storeu_si256(out.as_mut_ptr().add(4 * b).cast(), s) };
+            b += 1;
+        }
+        out
+    }};
+}
+
+#[cfg(any(feature = "alloc", test, kani))]
+#[target_feature(enable = "avx512f")]
+fn columns_64_avx512(x: &[u8; 64]) -> [u32; 24] {
+    let t = cols_512_body!(x, &TABLE_64, 64, 16, 24);
+    match fixed::carry_split::<24, 4>(&t, COLS_64) {
+        Some(r) => r,
+        None => carry_serial_cold(&t),
+    }
+}
+
+#[cfg(any(feature = "alloc", test, kani))]
+#[target_feature(enable = "avx2")]
+fn columns_64_avx2(x: &[u8; 64]) -> [u32; 24] {
+    let t = cols_avx2_body!(x, &TABLE_64, 64, 16, 24);
+    match fixed::carry_split::<24, 4>(&t, COLS_64) {
+        Some(r) => r,
+        None => carry_serial_cold(&t),
+    }
+}
+
+#[cfg(any(feature = "alloc", test, kani))]
+#[cold]
+fn carry_serial_cold(t: &[u64; 24]) -> [u32; 24] {
+    fixed::carry_serial(t, COLS_64)
+}
+
 /// Columns that hold the value at 64 bytes: 88 characters.
 const COLS_64: usize = max_encoded_len(64).div_ceil(4);
 
@@ -47,7 +145,7 @@ pub(super) fn convert_avx2<'a>(x: &[u8], scratch: &'a mut super::Scratch) -> &'a
 /// Fixed matrix encoding for 64 bytes with AVX2.
 #[target_feature(enable = "avx2")]
 pub(super) fn encode_64(x: &[u8; 64], output: &mut [u8]) -> Result<usize, BufferTooSmall> {
-    let t = cols(x, &TABLE_64);
+    let t = cols_avx2_body!(x, &TABLE_64, 64, 16, 24);
     // Vectors, not the array of carried columns: LLVM keeps an array that this path and
     // the fallback both write on the stack, and its vector loads from there do not get the
     // columns forwarded from the stores.
@@ -84,7 +182,7 @@ fn carry_cold(t: &[u64; 24]) -> ([__m256i; 6], usize) {
 /// [`shift_vbmi`]. The caller checks [`has_vbmi`].
 #[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl,avx512vbmi")]
 pub(super) fn encode_64_vbmi(x: &[u8; 64], output: &mut [u8]) -> Result<usize, BufferTooSmall> {
-    let t = cols_512(x, &TABLE_64);
+    let t = cols_512_body!(x, &TABLE_64, 64, 16, 24);
     // Vectors, not the array of carried columns: see `encode_64`.
     let (c, zeros) = match fixed::carry_split::<24, 4>(&t, COLS_64) {
         Some(r) => (lanes(&r), zero_digits(&r)),
@@ -146,26 +244,13 @@ fn shift_vbmi(v: __m256i, n: usize) -> __m256i {
 }
 
 /// [`cols`] with eight columns per AVX-512 vector.
+#[cfg(test)]
 #[target_feature(enable = "avx512f")]
 fn cols_512<const N: usize, const W: usize, const C: usize>(
     x: &[u8; N],
     t: &Table<W, C>,
 ) -> [u64; C] {
-    let w = words::<N, W>(x);
-    let mut out = [0; C];
-    for (b, o) in out.as_chunks_mut::<8>().0.iter_mut().enumerate() {
-        let mut s = _mm512_setzero_si512();
-        let first = t.start[8 * b];
-        for (&w, row) in w[first..].iter().zip(&t.rows[first..]) {
-            let e = &row[8 * b..][..8];
-            // SAFETY: `e` holds 32 bytes; the load is unaligned.
-            let e = _mm512_cvtepu32_epi64(unsafe { _mm256_loadu_si256(e.as_ptr().cast()) });
-            s = _mm512_add_epi64(s, _mm512_mul_epu32(e, _mm512_set1_epi64(w as i64)));
-        }
-        // SAFETY: `o` holds 64 bytes; the store is unaligned.
-        unsafe { _mm512_storeu_si512(o.as_mut_ptr().cast(), s) };
-    }
-    out
+    cols_512_body!(x, t, N, W, C)
 }
 
 /// The leading zero digits of the 96 digits of the carried columns `r`. Counted here and
@@ -269,25 +354,10 @@ fn alphabet(d: __m256i) -> __m256i {
 
 /// The column sums of `x`'s words, four columns per block, with the contract of
 /// `fixed::portable::cols`.
-// Out of line, `encode_64` took 2.5% longer (Zen 5 with the VBMI kernel disabled).
+#[cfg(test)]
 #[target_feature(enable = "avx2")]
 fn cols<const N: usize, const W: usize, const C: usize>(x: &[u8; N], t: &Table<W, C>) -> [u64; C] {
-    let w = words::<N, W>(x);
-    let mut out = [0; C];
-    for (b, o) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-        let mut s = _mm256_setzero_si256();
-        let first = t.start[4 * b];
-        for (&w, row) in w[first..].iter().zip(&t.rows[first..]) {
-            let e = &row[4 * b..][..4];
-            // SAFETY: `e` holds 16 bytes; the load is unaligned.
-            let e = _mm256_cvtepu32_epi64(unsafe { _mm_loadu_si128(e.as_ptr().cast()) });
-            // `vpmuludq` multiplies the low 32 bits of each lane.
-            s = _mm256_add_epi64(s, _mm256_mul_epu32(e, _mm256_set1_epi64x(w as i64)));
-        }
-        // SAFETY: `o` holds 32 bytes; the store is unaligned.
-        unsafe { _mm256_storeu_si256(o.as_mut_ptr().cast(), s) };
-    }
-    out
+    cols_avx2_body!(x, t, N, W, C)
 }
 
 #[cfg(test)]

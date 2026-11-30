@@ -25,11 +25,7 @@ fn encode_parts(zeros: usize, x: &[u8], output: &mut [u8]) -> Result<usize, Buff
     match encode_backend(x.len()) {
         EncodeBackend::Batched => crate::encode::batched::encode_parts(zeros, x, output),
         #[cfg(not(feature = "cache"))]
-        EncodeBackend::Karatsuba { leaf } => crate::encode::dc::encode_parts::<
-            crate::encode::dc::HornerLeaf,
-        >(
-            zeros, x, output, &mut crate::dc::Karatsuba, leaf
-        ),
+        EncodeBackend::Stack => crate::encode::stack::encode_parts(zeros, x, output),
         #[cfg(feature = "cache")]
         EncodeBackend::Matrix => crate::encode::matrix::entry::encode(zeros, x, output),
         EncodeBackend::Ntt => crate::ntt::encode(zeros, x, output),
@@ -72,14 +68,15 @@ fn encode_vec_nonempty(input: &[u8]) -> Vec<u8> {
 pub(crate) enum EncodeBackend {
     Batched,
     #[cfg(all(feature = "alloc", not(feature = "cache")))]
-    Karatsuba {
-        leaf: usize,
-    },
+    Stack,
     #[cfg(feature = "cache")]
     Matrix,
     #[cfg(feature = "alloc")]
     Ntt,
 }
+
+#[cfg(all(feature = "alloc", not(feature = "cache")))]
+const _: () = assert!(crate::ntt::ENCODE_THRESHOLD <= crate::encode::stack::MAX_BYTES);
 
 #[cfg(any(feature = "alloc", feature = "check"))]
 #[inline(always)]
@@ -107,16 +104,9 @@ pub(crate) fn encode_backend(bytes: usize) -> EncodeBackend {
         }
         _ => {
             if bytes > crate::ntt::ENCODE_THRESHOLD {
-                return EncodeBackend::Ntt;
-            }
-            // The smallest threshold first: shorter inputs skip CPU detection, which also
-            // folds away for a constant length.
-            if bytes <= crate::encode::dc::karatsuba::DC_IFMA_THRESHOLD {
-                return EncodeBackend::Batched;
-            }
-            let (threshold, leaf) = crate::encode::dc::karatsuba::params();
-            if bytes > threshold {
-                EncodeBackend::Karatsuba { leaf }
+                EncodeBackend::Ntt
+            } else if bytes >= crate::encode::stack::MIN_BYTES {
+                EncodeBackend::Stack
             } else {
                 EncodeBackend::Batched
             }

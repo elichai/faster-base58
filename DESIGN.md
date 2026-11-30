@@ -55,17 +55,30 @@ use blocks. Decoding leaves hold at most 256 chunks, 128 on Wasm and 64 on x86
 with IFMA Karatsuba products, which are cheap relative to the quadratic leaves.
 The tree needs at least two leaves.
 
-Without IFMA, the public encoder enters NTT before the standalone Karatsuba
-encoder's 5,120-byte crossover. Its public Karatsuba band is therefore empty;
-the internal comparison hook still uses that independently tuned crossover.
-With IFMA, the public Karatsuba band starts above 448 bytes. These thresholds
-serve different comparisons and need not be ordered to make every band nonempty.
+Without `cache`, the public encoder uses a
+[stack-only base-`58^4` multiplication tree](src/encode/stack.rs) for medium inputs
+from 112 through 4096 significant bytes (3072 on scalar Wasm, 768 on Wasm with
+`simd128`), allocating no heap storage. Fixed 64-byte leaves reuse the fixed-size
+matrix column kernel (`columns_64`), a binary tree merges blocks up to 512 bytes using
+compile-time powers `256^64` through `256^256`, and larger inputs fold 512-byte blocks
+in place with `256^512` (1,316 bytes of compile-time power constants in total).
+Products use uncarried `u64` polynomial Karatsuba down to a 44-digit schoolbook
+basecase (with SIMD convolutions on little-endian AArch64 NEON, x86-64 AVX-512F and
+AVX2), followed by a four-way interleaved carry pass. Two out-of-line stack frames keep
+small encodes free
+of stack probes (~3.1 KiB through 512 bytes, ~13.4 KiB for 513–4096 bytes). The
+standalone Karatsuba division-tree encoder remains an internal comparison hook
+(`__internals`); no-allocation builds (`!alloc`) keep batched encoding outside 32/64
+bytes to preserve minimal stack and linked code size.
 
 On little-endian AArch64 with NEON, on x86-64 with AVX2 or AVX-512F and on Wasm, large
 encoding can instead use a
 [multiplication tree in base `58^3`](src/ntt/radix.rs). It splits at byte
-boundaries and combines `hi * 256^k + lo`, avoiding reciprocals and division at
-each node. Two NTT primes recover the digit products; vectorized reconstruction
+boundaries into leaves of up to 64 bytes and combines `hi * 256^k + lo`, avoiding
+reciprocals and division at each node. Leaves reuse the fixed 64-byte base-`58^4`
+matrix kernel (`columns_64`) and repack every 3 base-`58^4` columns (12 Base58
+digits) into 4 base-`58^3` digits with independent 32-bit constant divisions. Two NTT
+primes recover the digit products; vectorized reconstruction
 and one carry pass also add `lo`. Powers and prepared transforms remain local to
 the conversion. Owned twiddles cover only those two primes; eligible conversions
 borrow the existing shared three-prime tables. Recursive calls reuse one in-place
@@ -82,15 +95,15 @@ of its root transform, or 3/4 with `cache`. AVX2 without AVX-512F requires 7/8
 under both cache policies. Its tuning uses AVX2 dispatch on an AVX-512-capable
 host and translated x86 execution; older AVX2-only CPUs remain unmeasured.
 Utilization grows linearly with the
-input from 0.48 just above each transform-length step (`17 * 2^k + 1` bytes) to 0.97.
+input from 0.48 just above each transform-length step (`35 * 2^(k-1) + 1` bytes) to 0.99.
 With `cache`, cached Matrix leaves speed up only the division tree, so its crossover
 is higher. Wasm division trees keep Horner leaves under both policies: scalar Wasm
-needs 9/16 utilization and Wasm `simd128` none. With NEON and on Wasm the default
-encoder's NTT threshold equals the route's minimum, so the route replaces batched
-encoding there. On Zen 5 the division tree with
-IFMA Karatsuba products is faster up to about 26 KiB. Heavily padded sizes,
-significant inputs above 16 MiB, x86 CPUs without AVX2 or AVX-512F and other targets
-keep the division tree. The carry pass runs four
+needs 9/16 utilization and Wasm `simd128` none. On Wasm the default
+encoder's NTT threshold equals the route's minimum, while native builds enter NTT
+above 4096 significant bytes (after the stack-only medium encoder). On Zen 5 the
+division tree with IFMA Karatsuba products is faster up to about 26 KiB. Heavily
+padded sizes, significant inputs above 16 MiB, x86 CPUs without AVX2 or AVX-512F and
+other targets keep the division tree. The carry pass runs four
 interleaved chains over quarters of the digits, then adds each quarter's carry
 into the next.
 
@@ -145,7 +158,7 @@ NTT entry points are outlined to keep large stack frames out of tiny encode call
 
 | Mode | Encode | Decode |
 | --- | --- | --- |
-| Auto, default | Fixed matrices at exactly 32/64 bytes; otherwise batched through 4096 significant bytes (3072 with NEON and on scalar Wasm, 768 on Wasm with SIMD128), with IFMA Karatsuba at 449–4096; then owned NTT | Tiny through two text bytes; batched through 5120 significant digits (7250 with NEON, 2560 on Wasm, 1280 with IFMA); Karatsuba through 5632 except on NEON and Wasm; then owned NTT |
+| Auto, default | Fixed matrices at exactly 32/64 bytes; batched below 112 significant bytes; stack-only base-`58^4` D&C from 112 through 4096 significant bytes (3072 on scalar Wasm, 768 on Wasm with SIMD128); then owned NTT | Tiny through two text bytes; batched through 5120 significant digits (7250 with NEON, 2560 on Wasm, 1280 with IFMA); Karatsuba through 5632 except on NEON and Wasm; then owned NTT |
 | Auto + `cache` | Tiny/fixed routes first; batched below 52 significant bytes (40 on Wasm with SIMD128); general Matrix through 8192, or 3584 with IFMA; then NTT | Batched below 576 significant digits on NEON/Wasm, 1024 elsewhere; supported medium-size Matrix; then NTT |
 | Without `alloc` | Fixed 32/64-byte matrices; batched elsewhere | Tiny/batched |
 
@@ -217,6 +230,9 @@ while its cached tables still occupy heap; the measured peak includes those tabl
 Without `alloc`, conversion makes no allocator calls on cold, warm, success or error paths. Its
 general-size conversion remains quadratic. Fixed tables have a combined
 reference layout of 1968 bytes; emitted binary bytes can differ.
+The default medium stack encoder adds 1316 bytes of compile-time power constants
+(`256^64` through `256^512`) and uses out-of-line stack frames of about 3.1 KiB
+(through 512 bytes) and 13.4 KiB (513–4096 bytes) with zero heap allocation.
 `.into_array::<N>()` constructs an `N`-byte local result. General Matrix uses about
 30 KiB encoder / 14 KiB decoder stack; recursive encoder leaves add about 8 KiB.
 These are source estimates, not measured stack high-water marks.

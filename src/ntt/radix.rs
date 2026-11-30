@@ -13,7 +13,7 @@ use crate::BufferTooSmall;
 use crate::common::ALPHABET;
 
 const BASE: u32 = 58u32.pow(3);
-const LEAF_BYTES: usize = 32;
+const LEAF_BYTES: usize = 64;
 /// Products whose shorter operand has fewer digits than this use schoolbook
 /// multiplication. Against 64, 32 took 0.97-0.99x the time from 64 KiB on Zen 5 and was
 /// within 1.5% on M5; 128 was 2-10% slower on both.
@@ -154,14 +154,7 @@ mod dispatch {
     test,
     all(
         any(not(feature = "cache"), feature = "__internals"),
-        any(
-            all(
-                target_arch = "aarch64",
-                target_endian = "little",
-                target_feature = "neon"
-            ),
-            target_arch = "wasm32"
-        )
+        target_arch = "wasm32"
     )
 ))]
 pub(super) use dispatch::MIN_BYTES;
@@ -727,7 +720,71 @@ fn leaf(bytes: &[u8]) -> Vec<u32> {
     out
 }
 
+/// Converts a 64-byte big-endian block to trimmed base-58^3 digits using the fixed-64B
+/// base-58^4 SIMD matrix kernel, then repacking every 3 base-58^4 columns (12 base-58
+/// digits) into 4 base-58^3 digits.
+fn leaf_64_into(x: &[u8; 64], out: &mut [u32]) -> usize {
+    const B1: u32 = 58;
+    const B2: u32 = 58 * 58;
+    const B3: u32 = BASE;
+    let c = crate::encode::matrix::fixed::columns_64(x);
+    let mut d = [0u32; 30];
+    for g in 0..7 {
+        let c0 = c[3 * g];
+        let c1 = c[3 * g + 1];
+        let c2 = c[3 * g + 2];
+        let q0 = c0 / B3;
+        let r0 = c0 - q0 * B3;
+        let q1 = c1 / B2;
+        let r1 = c1 - q1 * B2;
+        let q2 = c2 / B1;
+        let r2 = c2 - q2 * B1;
+        d[4 * g] = r0;
+        d[4 * g + 1] = q0 + B1 * r1;
+        d[4 * g + 2] = q1 + B2 * r2;
+        d[4 * g + 3] = q2;
+    }
+    let c21 = c[21];
+    let q21 = c21 / B3;
+    d[28] = c21 - q21 * B3;
+    d[29] = q21;
+    let len = d.iter().rposition(|&v| v != 0).map_or(0, |i| i + 1);
+    out[..len].copy_from_slice(&d[..len]);
+    len
+}
+
+/// Converts big-endian `bytes` to trimmed base-58^3 digits in `out`.
 fn leaf_into(bytes: &[u8], out: &mut [u32]) -> usize {
+    let mut buf;
+    let block = if let Ok(block) = <&[u8; 64]>::try_from(bytes) {
+        block
+    } else {
+        let (_, bytes) = crate::encode::split_zeros(bytes);
+        if bytes.is_empty() {
+            return 0;
+        }
+        if bytes.len() <= 8 {
+            let mut v = bytes.iter().fold(0u64, |acc, &b| (acc << 8) | b as u64);
+            let mut len = 0;
+            while v != 0 {
+                out[len] = (v % BASE as u64) as u32;
+                len += 1;
+                v /= BASE as u64;
+            }
+            return len;
+        }
+        if bytes.len() > 64 {
+            return leaf_scalar_into(bytes, out);
+        }
+        buf = [0u8; 64];
+        buf[64 - bytes.len()..].copy_from_slice(bytes);
+        &buf
+    };
+    leaf_64_into(block, out)
+}
+
+/// Horner in groups of five bytes. A digit times 2^40 plus its carry is below 2^58.
+fn leaf_scalar_into(bytes: &[u8], out: &mut [u32]) -> usize {
     let (_, bytes) = crate::encode::split_zeros(bytes);
     if bytes.is_empty() {
         return 0;
@@ -983,26 +1040,31 @@ mod tests {
             (3073, 10),
             (4096, 14),
             (4097, 14),
-            (4353, 7),
+            (4480, 15),
+            (4481, 7),
             (5120, 9),
             (6144, 10),
             (8192, 14),
-            (8705, 7),
+            (8960, 15),
+            (8961, 7),
             (10_240, 9),
             (12_288, 10),
-            (17_409, 7),
+            (17_920, 15),
+            (17_921, 7),
             (27_648, 12),
             (27_649, 12),
             (32_768, 14),
             (65_536, 14),
-            (69_633, 7),
+            (71_680, 15),
+            (71_681, 7),
             (89_976, 9),
             (89_977, 10),
             (98_304, 10),
             (107_972, 11),
             (107_973, 12),
             (262_143, 14),
-            (557_057, 7),
+            (573_440, 15),
+            (573_441, 7),
             (786_432, 10),
             (1_048_575, 14),
             (1_048_576, 14),
@@ -1031,13 +1093,51 @@ mod tests {
         let policy = |bytes| dispatch::preferred_with(bytes, min_bytes, min_used);
         assert!(!policy(16 << 10));
         assert!(policy(32 << 10));
-        assert!(!policy((17 << 10) + 1));
-        assert!(!policy((34 << 10) + 1));
+        assert!(!policy(17_921));
+        assert!(!policy(35_841));
         assert!(!policy(24 << 10));
         assert!(!policy(31_490));
         assert!(policy(31_491));
         assert!(policy(64 << 10));
         assert!(!policy(usize::MAX));
+    }
+
+    #[test]
+    fn leaf_64_matches_scalar() {
+        let mut rng = Xoshiro256PlusPlus::seed_from_u64(0x5806_0064);
+        let check_leaf = |data: &[u8]| {
+            let cap = crate::encode::max_encoded_len(data.len()).div_ceil(3);
+            let mut got = vec![0xA5A5_A5A5; cap + 2];
+            let mut want = vec![0xA5A5_A5A5; cap + 2];
+            let gl = leaf_into(data, &mut got[1..1 + cap]);
+            let wl = leaf_scalar_into(data, &mut want[1..1 + cap]);
+            assert_eq!(gl, wl, "len {}", data.len());
+            assert_eq!(&got[1..1 + gl], &want[1..1 + wl], "len {}", data.len());
+            assert_eq!(got[0], 0xA5A5_A5A5);
+            assert_eq!(got[1 + cap], 0xA5A5_A5A5);
+        };
+        for len in 0..=65 {
+            let mut random = vec![0u8; len];
+            rng.fill_bytes(&mut random);
+            check_leaf(&random);
+            check_leaf(&vec![0xFF; len]);
+            check_leaf(&vec![0x00; len]);
+            if len > 0 {
+                let mut high = vec![0u8; len];
+                high[0] = 1;
+                check_leaf(&high);
+                let mut low = vec![0u8; len];
+                low[len - 1] = 1;
+                check_leaf(&low);
+                let mut leading_zero = random.clone();
+                leading_zero[0] = 0;
+                check_leaf(&leading_zero);
+            }
+        }
+        // Carry-split fallback inputs for 64 bytes.
+        for block in crate::encode::matrix::fixed::split_fallbacks(&mut rng, 4, 20) {
+            check_leaf(&block);
+        }
     }
 
     #[test]
