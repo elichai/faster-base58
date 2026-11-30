@@ -58,9 +58,46 @@ pub trait Multiplier {
     /// than `len` limbs: `a.len() + b.len() <= len`.
     fn prepare(&mut self, _len: usize) {}
 
+    /// Reserves capacity for upcoming [`Multiplier::prepare_power`] calls: each entry
+    /// `(operand_limbs, product_len)` gives an upper bound on a power's length and its
+    /// maximum product length. Returns `true` if any entry is expected to retain heap
+    /// data that [`Multiplier::clear_powers`] can release before an unprepared root
+    /// product.
+    fn reserve_powers(&mut self, _plans: &[(usize, usize)]) -> bool {
+        false
+    }
+
+    /// Limbs of caller-owned arena storage needed to hold prepared powers for `plans`
+    /// `(operand_limbs, product_len)` without separate heap allocation. Returns `0` when
+    /// no power will be prepared or the multiplier does not use a caller-owned arena.
+    fn reserve_power_arena(&mut self, _plans: &[(usize, usize)]) -> usize {
+        0
+    }
+
+    /// Like [`Multiplier::prepare_power`], storing any prepared data in `arena`.
+    fn prepare_power_in(&mut self, i: usize, b: &[u64], len: usize, _arena: &mut [u64]) {
+        self.prepare_power(i, b, len);
+    }
+
+    /// Like [`Multiplier::mul_power`], reading prepared data from `arena`.
+    fn mul_power_in(
+        &mut self,
+        out: &mut [u64],
+        a: &[u64],
+        i: usize,
+        b: &[u64],
+        s: &mut [u64],
+        _arena: &[u64],
+    ) {
+        self.mul_power(out, a, i, b, s);
+    }
+
+    /// Releases any prepared power data no longer needed (for example, before an
+    /// unprepared root product).
+    fn clear_powers(&mut self) {}
     /// Scratch limbs [`Multiplier::mul`] needs when no operand is longer than `n` limbs.
-    /// `dc_scratch_len` relies on `n / 2 + scratch_len(n / 2) <= scratch_len(n)`,
-    /// which holds for any `c * n + d` with `c >= 1`.
+    /// `dc_scratch_len` computes the exact maximum down the power-of-two split chain, so
+    /// any monotonically non-decreasing `scratch_len` is supported.
     fn scratch_len(&self, n: usize) -> usize;
 
     /// `out = a * b`. Requires `out.len() == a.len() + b.len()` and
@@ -160,9 +197,10 @@ mod horner {
     impl DecodeLeaf for HornerLeaf {
         #[inline(always)]
         fn decode(out: &mut [u64], digits: &[u8]) -> usize {
+            let chunks = digits.len().div_ceil(super::CHUNK);
             let mut parsed = [0u64; LEAF];
-            crate::common::values(digits, &mut parsed[..out.len()]);
-            mul_add_chunks(out, 0, &parsed[..out.len()])
+            crate::common::values(digits, &mut parsed[..chunks]);
+            mul_add_chunks(out, 0, &parsed[..chunks])
         }
     }
 }
@@ -288,17 +326,98 @@ pub(crate) fn decode_value<L: DecodeLeaf>(
     }
     let max_leaf = max_leaf();
     let (unit, levels) = split_unit_leaf(n, max_leaf);
-    // Powers have at most `e` limbs, and `hi` at most `n - e <= e`.
     let e = unit << (levels - 1);
     // Each product is `hi * BASE^e'` with `hi < BASE^e` (`BASE < 2^59`) and `e' <= e`,
     // or the square of a smaller power.
     m.prepare(product_len(e, stored(e)));
     let table_len = table_len(unit, levels);
-    let mut buf = vec![0; n + table_len + dc_scratch_len(m, e)];
-    let (limbs, rest) = buf.split_at_mut(n);
-    let (table, scratch) = rest.split_at_mut(table_len);
-    let powers = powers(unit, levels, table, scratch, m, true);
-    let len = dc::<L>(limbs, digits, &powers[..levels], scratch, m, max_leaf);
+    // `mul_power` writes `p.limbs.len() + hn` limbs, which can exceed `full_limbs(n)` by
+    // one zero top limb when `full_limbs(p.exp) + full_limbs(n - p.exp) == full_limbs(n) + 1`.
+    let out_limbs = full_limbs(n) + 1;
+    let mut arena_len = 0;
+    if levels >= 2 {
+        let mut plans = [(0usize, 0usize); MAX_LEVELS];
+        for (i, slot) in plans[..levels - 1].iter_mut().enumerate() {
+            let exp = unit << i;
+            let s = stored(exp);
+            *slot = (s, product_len(exp, s));
+        }
+        arena_len = m.reserve_power_arena(&plans[..levels - 1]);
+    }
+    if arena_len == 0 {
+        let mut buf = vec![0; out_limbs + table_len + dc_scratch_len(m, e)];
+        let (limbs, rest) = buf.split_at_mut(out_limbs);
+        let (table, scratch) = rest.split_at_mut(table_len);
+        let powers = powers(unit, levels, table, scratch, m, true);
+        let len = dc::<L>(
+            limbs,
+            n,
+            digits,
+            &powers[..levels],
+            scratch,
+            &[],
+            m,
+            max_leaf,
+        );
+        m.clear_powers();
+        buf.truncate(len);
+        return Ok(buf);
+    }
+    let hi_chunks = n - e;
+    let hi_cap = full_limbs(hi_chunks) + 1;
+    let lo_cap = full_limbs(e) + 1;
+    let root_mul_scratch = m.scratch_len(full_limbs(e));
+    let child_e = e / 2;
+    // `powers_in()` squares `powers[levels - 2]` (`stored(child_e) <= full_limbs(child_e)`
+    // limbs) while the child subtrees split at most at `child_e`.
+    let child_scratch_len = dc_scratch_len(m, child_e);
+    // Pool Phase 1 (child scratch + prepared child powers) and Phase 2 (root output +
+    // root multiply scratch) in the front of one buffer so they never overlap in peak
+    // heap, without splitting into multiple large allocations.
+    let front_len = (child_scratch_len + arena_len).max(out_limbs + root_mul_scratch);
+    let mut buf = vec![0; front_len + table_len + hi_cap + lo_cap];
+    let (front, work) = buf.split_at_mut(front_len);
+    let (table, halves) = work.split_at_mut(table_len);
+    let (hi_buf, lo_buf) = halves.split_at_mut(hi_cap);
+    let (root, hn, ln) = {
+        let (child_scratch, arena) = front.split_at_mut(child_scratch_len);
+        let arena = &mut arena[..arena_len];
+        let powers = powers_in(unit, levels, table, child_scratch, arena, m, true);
+        let root = powers[levels - 1];
+        let child_powers = &powers[..levels - 1];
+        let (hi_digits, lo_digits) = digits.split_at(digits.len() - root.exp * CHUNK);
+        let hn = dc::<L>(
+            hi_buf,
+            hi_chunks,
+            hi_digits,
+            child_powers,
+            child_scratch,
+            arena,
+            m,
+            max_leaf,
+        );
+        let ln = dc::<L>(
+            lo_buf,
+            root.exp,
+            lo_digits,
+            child_powers,
+            child_scratch,
+            arena,
+            m,
+            max_leaf,
+        );
+        m.clear_powers();
+        (root, hn, ln)
+    };
+    let (limbs, root_scratch) = front.split_at_mut(out_limbs);
+    let end = root.shift + root.limbs.len() + hn;
+    let product_out = &mut limbs[..end];
+    let (prefix, product) = product_out.split_at_mut(root.shift);
+    prefix.fill(0);
+    m.mul_power(product, &hi_buf[..hn], levels - 1, root.limbs, root_scratch);
+    let carry = mul::add_assign(product_out, &lo_buf[..ln]);
+    debug_assert!(!carry);
+    let len = trimmed_len(product_out);
     buf.truncate(len);
     Ok(buf)
 }
@@ -453,13 +572,13 @@ pub(crate) fn split_unit_leaf(n: usize, leaf: usize) -> (usize, usize) {
 
 /// Limbs of `table` that [`powers`] uses.
 ///
-/// Slot 0 holds `BASE^unit`, at most `unit` limbs; slot `i` holds the square of power
-/// `i - 1`, so twice its [`stored`] length.
+/// Slot 0 holds `BASE^unit`, at most `full_limbs(unit)` limbs; slot `i` holds the square
+/// of power `i - 1`, so twice its [`stored`] length.
 pub(crate) fn table_len(unit: usize, levels: usize) -> usize {
     (1..levels)
         .map(|i| 2 * stored(unit << (i - 1)))
         .sum::<usize>()
-        + unit
+        + full_limbs(unit)
 }
 
 /// At least the limbs of `BASE^e`: `BASE < 2^59`, so `ceil(59e / 64) = e - floor(5e / 64)`.
@@ -487,14 +606,26 @@ const fn product_len(e: usize, stored: usize) -> usize {
 pub(crate) fn powers<'a>(
     unit: usize,
     levels: usize,
+    table: &'a mut [u64],
+    scratch: &mut [u64],
+    m: &mut impl Multiplier,
+    prepare: bool,
+) -> [Power<'a>; MAX_LEVELS] {
+    powers_in(unit, levels, table, scratch, &mut [], m, prepare)
+}
+
+fn powers_in<'a>(
+    unit: usize,
+    levels: usize,
     mut table: &'a mut [u64],
     scratch: &mut [u64],
+    arena: &mut [u64],
     m: &mut impl Multiplier,
     prepare: bool,
 ) -> [Power<'a>; MAX_LEVELS] {
     let mut powers = [Power::default(); MAX_LEVELS];
     let p;
-    (p, table) = table.split_at_mut(unit);
+    (p, table) = table.split_at_mut(full_limbs(unit));
     p[0] = 1;
     // BASE^unit, at most LEAF chunks at a time: the encoders' units can be larger.
     let zeros = [0; LEAF];
@@ -508,12 +639,17 @@ pub(crate) fn powers<'a>(
     #[allow(clippy::needless_range_loop, reason = "avoid a 2 KiB return copy")]
     for i in 1..levels {
         if prepare {
-            m.prepare_power(i - 1, last.limbs, product_len(last.exp, last.limbs.len()));
+            m.prepare_power_in(
+                i - 1,
+                last.limbs,
+                product_len(last.exp, last.limbs.len()),
+                arena,
+            );
         }
         let sq;
         (sq, table) = table.split_at_mut(2 * last.limbs.len());
         if prepare {
-            m.mul_power(sq, last.limbs, i - 1, last.limbs, scratch);
+            m.mul_power_in(sq, last.limbs, i - 1, last.limbs, scratch, arena);
         } else {
             m.mul(sq, last.limbs, last.limbs, scratch);
         }
@@ -526,27 +662,49 @@ pub(crate) fn powers<'a>(
 /// Upper bound on the scratch limbs [`dc`] (and [`powers`]) use when the top split is
 /// at `e` chunks.
 ///
-/// A node splitting at `e` chunks holds `e` limbs while it multiplies operands of at
-/// most `e` limbs or recurses into children that split at most at `e / 2`. By
-/// induction, using `e / 2 + m.scratch_len(e / 2) <= m.scratch_len(e)`, it uses at most
-/// `e + m.scratch_len(e)` limbs.
+/// A node splitting at `e` chunks holds `full_limbs(e)` limbs while it multiplies
+/// operands of at most `full_limbs(e)` limbs or recurses into children that split at
+/// most at `e / 2`. Computing the exact maximum down the power-of-two chain guarantees
+/// sufficiency even for custom multipliers whose `scratch_len(n)` grows slowly (such as
+/// `n`, where `full_limbs(e / 2) + full_limbs(e / 2)` can exceed `full_limbs(e)` by 1).
 fn dc_scratch_len(m: &impl Multiplier, e: usize) -> usize {
-    e + m.scratch_len(e)
+    let mut need = 0;
+    let mut prefix = 0;
+    let mut cur = e;
+    while cur > 0 {
+        let limbs = full_limbs(cur);
+        // Each node reserves `limbs + 1` for `t` so child `dc` calls have the extra top
+        // limb for `mul_power`; trimmed operands remain at most `limbs`.
+        need = need.max(prefix + limbs + 1 + m.scratch_len(limbs));
+        prefix += limbs + 1;
+        if !cur.is_multiple_of(2) {
+            break;
+        }
+        cur /= 2;
+    }
+    need
 }
 
 /// Writes the value of `digits`, which must be valid, to `out` as little-endian limbs
-/// and returns its trimmed length. Requires one `out` limb per chunk of `digits`, and
-/// `dc_scratch_len(m, e)` limbs of `scratch` for the top split `e`. `out` and `scratch`
-/// may hold anything on entry.
+/// and returns its trimmed length. `n` is the chunk count `digits.len().div_ceil(CHUNK)`;
+/// requires `out.len() >= full_limbs(n) + 1` and `dc_scratch_len(m, e)` limbs of `scratch`
+/// for the top split `e` in `powers`. `out` and `scratch` may hold anything on entry.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "internal divide-and-conquer worker passes power arena alongside scratch"
+)]
 fn dc<L: DecodeLeaf>(
     out: &mut [u64],
+    n: usize,
     digits: &[u8],
     powers: &[Power<'_>],
     scratch: &mut [u64],
+    arena: &[u64],
     m: &mut impl Multiplier,
     max_leaf: usize,
 ) -> usize {
-    let n = out.len();
+    debug_assert_eq!(n, digits.len().div_ceil(CHUNK));
+    debug_assert!(out.len() > full_limbs(n));
     if n <= max_leaf {
         return L::decode(out, digits);
     }
@@ -556,15 +714,27 @@ fn dc<L: DecodeLeaf>(
     let (p, _) = powers[..end].split_last().expect("a power below n");
     let i = end - 1;
     let (hi, lo) = digits.split_at(digits.len() - p.exp * CHUNK);
-    // `t` holds `hi`, then `lo`. `BASE^p.exp < 2^(64 * p.exp)`, so `end <= n`.
-    let (t, scratch) = scratch.split_at_mut(p.exp);
-    let hn = dc::<L>(&mut t[..n - p.exp], hi, powers, scratch, m, max_leaf);
+    let hi_chunks = n - p.exp;
+    let lo_limbs = full_limbs(p.exp) + 1;
+    // `t` holds `hi`, then `lo`, with one extra limb for child `mul_power` outputs.
+    let (t, scratch) = scratch.split_at_mut(lo_limbs);
+    let hi_limbs = full_limbs(hi_chunks) + 1;
+    let hn = dc::<L>(
+        &mut t[..hi_limbs],
+        hi_chunks,
+        hi,
+        powers,
+        scratch,
+        arena,
+        m,
+        max_leaf,
+    );
     let end = p.shift + p.limbs.len() + hn;
     let out = &mut out[..end];
     let (prefix, product) = out.split_at_mut(p.shift);
     prefix.fill(0);
-    m.mul_power(product, &t[..hn], i, p.limbs, scratch);
-    let ln = dc::<L>(t, lo, powers, scratch, m, max_leaf);
+    m.mul_power_in(product, &t[..hn], i, p.limbs, scratch, arena);
+    let ln = dc::<L>(t, p.exp, lo, powers, scratch, arena, m, max_leaf);
     // lo < BASE^p.exp, so it fits below `end` and the sum does not overflow.
     let carry = mul::add_assign(out, &t[..ln]);
     debug_assert!(!carry);
@@ -709,6 +879,10 @@ mod tests {
         calls: usize,
         /// Products with a prepared power.
         power_calls: usize,
+        /// Number of `clear_powers` calls.
+        cleared: usize,
+        /// Whether to request the two-phase root-split path.
+        prepares: bool,
         /// Address, length and product bound of each prepared power.
         powers: Vec<(usize, usize, usize)>,
     }
@@ -719,7 +893,16 @@ mod tests {
                 len: None,
                 calls: 0,
                 power_calls: 0,
+                cleared: 0,
+                prepares: false,
                 powers: Vec::new(),
+            }
+        }
+
+        fn preparing() -> Self {
+            Checked {
+                prepares: true,
+                ..Self::new()
             }
         }
     }
@@ -727,6 +910,42 @@ mod tests {
     impl Multiplier for Checked {
         fn prepare(&mut self, len: usize) {
             assert_eq!(self.len.replace(len), None, "prepare called twice");
+        }
+
+        fn reserve_power_arena(&mut self, plans: &[(usize, usize)]) -> usize {
+            if self.prepares && !plans.is_empty() {
+                plans.len()
+            } else {
+                0
+            }
+        }
+
+        fn prepare_power_in(&mut self, i: usize, b: &[u64], len: usize, arena: &mut [u64]) {
+            if self.prepares {
+                assert!(i < arena.len(), "arena too small for power {i}");
+                arena[i] = (b.len() as u64) ^ 0xA5A5_A5A5_A5A5_A5A5;
+            }
+            self.prepare_power(i, b, len);
+        }
+
+        fn mul_power_in(
+            &mut self,
+            out: &mut [u64],
+            a: &[u64],
+            i: usize,
+            b: &[u64],
+            s: &mut [u64],
+            arena: &[u64],
+        ) {
+            if self.prepares && i < self.powers.len() {
+                assert_eq!(arena[i], (b.len() as u64) ^ 0xA5A5_A5A5_A5A5_A5A5);
+            }
+            self.mul_power(out, a, i, b, s);
+        }
+
+        fn clear_powers(&mut self) {
+            self.cleared += 1;
+            self.powers.clear();
         }
 
         // More than Karatsuba needs, so a slice cut too short would show.
@@ -772,15 +991,32 @@ mod tests {
         // Two levels at least, so that one power is prepared.
         for len in [2 * min_digits() + 1, 10_000, 40_960] {
             let s = random_string(&mut rng, len);
-            let mut m = Checked::new();
-            let mut out = vec![0; len];
-            let n = decode_with(&s, &mut out, &mut m).unwrap();
-            assert_eq!(Ok(out[..n].to_vec()), decode_vec(decode, &s), "len {len}");
-            assert!(m.calls > 0, "len {len}: no multiplications");
-            assert!(
-                m.power_calls > 0,
-                "len {len}: no products with a prepared power"
-            );
+            for mut m in [Checked::new(), Checked::preparing()] {
+                let mut out = vec![0; len];
+                let n = decode_with(&s, &mut out, &mut m).unwrap();
+                assert_eq!(Ok(out[..n].to_vec()), decode_vec(decode, &s), "len {len}");
+                assert!(m.calls > 0, "len {len}: no multiplications");
+                assert!(
+                    m.power_calls > 0,
+                    "len {len}: no products with a prepared power"
+                );
+                assert_eq!(m.cleared, 1, "len {len}: clear_powers called once");
+            }
+        }
+    }
+
+    /// `full_limbs` limb capacity holds the maximum value `BASE^c - 1` (`"z".repeat(d)`)
+    /// for every leaf length up to `LEAF * CHUNK`.
+    #[test]
+    fn horner_leaf_fits_full_limbs_at_max_value() {
+        let max = vec![b'z'; LEAF * CHUNK];
+        for d in 1..=LEAF * CHUNK {
+            let chunks = d.div_ceil(CHUNK);
+            let cap = full_limbs(chunks);
+            let mut buf = vec![0xA5A5_A5A5_A5A5_A5A5; cap + 1];
+            let len = HornerLeaf::decode(&mut buf[..cap], &max[..d]);
+            assert!(len <= cap, "d = {d}");
+            assert_eq!(buf[cap], 0xA5A5_A5A5_A5A5_A5A5, "d = {d}");
         }
     }
 

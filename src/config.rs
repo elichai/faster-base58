@@ -119,18 +119,17 @@ impl<I: AsRef<[u8]>> EncodeInput<I> {
     #[cfg(feature = "alloc")]
     pub fn into_vec(self) -> Vec<u8> {
         let input = self.input.as_ref();
-        if input.is_empty() && matches!(self.config.check, Check::None) {
-            return Vec::new();
-        }
-        let mut output = vec![0; self.config.max_encoded_len(input.len())];
-        let len = match self.config.check {
-            Check::None => crate::api::encode(input, &mut output),
+        match self.config.check {
+            Check::None => crate::api::encode_vec(input),
             #[cfg(feature = "check")]
-            Check::Base58Check(version) => crate::check::encode(input, &mut output, version),
+            Check::Base58Check(version) => {
+                let mut output = vec![0; self.config.max_encoded_len(input.len())];
+                let len = crate::check::encode(input, &mut output, version)
+                    .expect("max_encoded_len bounds the result");
+                output.truncate(len);
+                output
+            }
         }
-        .expect("max_encoded_len bounds the result");
-        output.truncate(len);
-        output
     }
 
     /// Encodes into `output` and borrows the written ASCII string. The unused

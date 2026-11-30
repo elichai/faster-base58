@@ -68,13 +68,13 @@ boundaries and combines `hi * 256^k + lo`, avoiding reciprocals and division at
 each node. Two NTT primes recover the digit products; vectorized reconstruction
 and one carry pass also add `lo`. Powers and prepared transforms remain local to
 the conversion. Owned twiddles cover only those two primes; eligible conversions
-borrow the existing shared three-prime tables. Recursive calls reuse one digit
-workspace, holding the high child in scratch and the low child in the output
-until the carry pass consumes it. Power digits share one backing vector; lower
+borrow the existing shared three-prime tables. Recursive calls reuse one in-place
+digit buffer, holding the low child in its lower half and the high child in its
+upper half until the multiply-add consumes it. Power digits share one backing vector; lower
 prepared spectra share another. The top power is transformed in arithmetic
-scratch when used at the root, so it needs no stored spectrum. Seed bytes stay
-on the stack; schoolbook sums reserve their usual capacity once and can grow
-for sparse, unbalanced products. All owners are dropped on return.
+scratch when used at the root, so it needs no stored spectrum. Seed bytes, power
+metadata and schoolbook tiles stay on the stack, including for sparse, unbalanced
+products. All owners are dropped on return.
 This route requires
 more than 3072 significant bytes (on AVX-512F, 27 KiB; on AVX2 without
 AVX-512F, 16 KiB; on Wasm with `simd128`, 768) and at least 5/8 utilization
@@ -221,8 +221,10 @@ reference layout of 1968 bytes; emitted binary bytes can differ.
 30 KiB encoder / 14 KiB decoder stack; recursive encoder leaves add about 8 KiB.
 These are source estimates, not measured stack high-water marks.
 
-Encoding `.into_string()` reserves `max_encoded_len(input.len())` bytes and truncates the
-length after conversion; it retains that capacity, including for zero-heavy input.
+Plain encoding `.into_vec()` / `.into_string()` strips leading zero bytes first,
+reserves one byte per leading zero plus `max_encoded_len` of the significant suffix,
+and truncates after conversion without reallocating; `Base58Check` owned encoding
+continues to reserve `max_encoded_len(input.len())` for framing.
 Decoding `.into_vec()` reserves one byte per leading `'1'`, then `d - d/4 - d/64` bytes
 for the remaining `d` text bytes. The integer bound follows from `58^64 < 256^47`
 and cannot overflow. It saves about 26.6% of output capacity for long significant
@@ -238,13 +240,19 @@ three into one retained owner would keep dead scratch alive. Final coefficient
 counts are reserved once. Provably insufficient buffers are rejected before
 table setup without requiring worst-case output capacity.
 
-The divide-and-conquer decoder packs result, powers and scratch into one arena.
+The divide-and-conquer decoder sizes limb buffers by `full_limbs` rather than chunk
+count. Without prepared powers it packs result, powers and scratch into one arena;
+when prepared powers are used, it packs Phase 1 (half-size child scratch and the
+prepared power spectra) and Phase 2 (root output and root multiplication scratch)
+into the front of one buffer alongside the power table and root halves, releasing
+prepared powers before reusing the front for the root product.
 Encoder divisors borrow one pre-sized payload for normalized powers and
-reciprocals; original powers and their construction scratch share one buffer, dropped before
-prepared transforms and conversion scratch. Each prepared NTT operand owns one
-vector containing all three prime transforms; decoding squares each prepared
-power from those transforms, without a forward transform. Prepared powers do not
-share one arena, which would save little peak memory.
+reciprocals; original powers and their construction scratch share one buffer, reused
+for the root division and dropped together with the input limbs before child prepared
+transforms and child conversion scratch are allocated. Prepared NTT operands either
+use the caller-owned decoder arena or share one pre-reserved vector (`power_data`)
+containing all three prime transforms per power; decoding squares each prepared
+power from those transforms, without a forward transform.
 Skipped prepared powers do not grow metadata, but still clear an existing slot.
 Karatsuba scratch is `5*n + 64` limbs. Within the transform domain, NTT scratch
 uses the nondecreasing workspace envelope of every plan through a product of
@@ -256,9 +264,9 @@ use a temporary plus the ordinary envelope of their half-sized children. For
 `cap = 2^(log - 2)`, operands through `cap` use the ordinary envelope. Larger
 operands use `max(8*cap + 128, n + 1 + ordinary(ceil(n/2)))`. This evaluates the
 ordinary envelope once; its `8*n + 128` to `12*n + 128` bounds make an additional
-Karatsuba maximum and ordinary-envelope minimum redundant. A cacheable request
-uses the largest cacheable log for this bound: another thread may install a
-larger table before the first product. Both bounds cover Karatsuba and preserve
+Karatsuba maximum and ordinary-envelope minimum redundant. Transforms split above
+the prepared `log` even when borrowing a larger cached table, so cached and owned
+requests share the same prepared cap. Both bounds cover Karatsuba and preserve
 the DC, block and split inequalities.
 These are operand bounds in `u64` limbs, not total conversion memory.
 
@@ -267,9 +275,8 @@ arena. If the root needs `P` transform points and spectra need `S` elements, the
 arena holds `max(S + 3*P/2, 3*P)` elements instead of `S + 3*P`. Every child and
 power-building square fits `P/2` points: for the digit count of `256^b` in base
 `58^3`, `d(2*b)` is `2*d(b)` or `2*d(b)-1`, and parity removes the apparent
-extra point at the boundary. After both root children finish, the power metadata
-and its spectrum borrows are dropped. The entire arena then serves the root's
-`2*P` residues and `P` temporary elements. The scalar sums buffer is preserved.
+extra point at the boundary. After both root children finish, the spectrum borrows
+end and the entire arena serves the root's `2*P` residues and `P` temporary elements.
 This never increases the arena payload, including small inputs with no spectra.
 
 | Retained with `cache` | Heap payload capacities | Static headers, 64-bit layout |
