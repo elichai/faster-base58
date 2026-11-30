@@ -128,8 +128,8 @@ fn requested_tables_are_owned_without_cache() {
         assert!(first.owned.is_some() && second.owned.is_some());
         assert_eq!(a.log, log);
         assert_eq!(b.log, log);
-        assert_eq!(a.tw[0].fw(), b.tw[0].fw());
-        assert_ne!(a.tw[0].fw().as_ptr(), b.tw[0].fw().as_ptr());
+        assert_eq!(a.tw[0].zeta(), b.tw[0].zeta());
+        assert_ne!(a.tw[0].zeta().as_ptr(), b.tw[0].zeta().as_ptr());
     }
     #[cfg(feature = "__internals")]
     {
@@ -225,8 +225,8 @@ fn retention_is_bounded_across_histories() {
             .all(|r| !r.1)
     );
     let bytes = |log: u32| {
-        let n = 1usize << log;
-        12 * (n + n.min(tables::INVERSE_POINTS))
+        // Three primes × `2^(log - 1)` `i32`s = `6 * 2^log` bytes.
+        6 * (1usize << log)
     };
     let bound = (5..=CACHE_LIMIT).map(bytes).sum::<usize>();
     let touch = |log: u32| {
@@ -238,8 +238,7 @@ fn retention_is_bounded_across_histories() {
         assert_eq!(ntt.owned.is_some(), log > CACHE_LIMIT);
         assert_eq!(ntt.shared.is_some(), log <= CACHE_LIMIT);
         for tw in &t.tw {
-            assert_eq!(tw.fw().len(), 1 << t.log);
-            assert_eq!(tw.iw().len(), tw.fw().len().min(tables::INVERSE_POINTS));
+            assert_eq!(tw.zeta().len(), 1 << (t.log - 1));
         }
         let rows = internals::diagnostics::ntt_cache_memory().1;
         assert!(rows.iter().filter(|r| r.0 > CACHE_LIMIT).all(|r| !r.1));

@@ -3,13 +3,14 @@
 //! Each computes exactly what its `portable.rs` counterpart computes, bit for bit:
 //! `sqdmulh` + `vhsub` is the same exact Montgomery quotient as [`Prime::mont`], and
 //! `sqdmulh` + `srshr` + `mls` is [`Prime::reduce`]. The `h = 2` and `h = 1` stages run
-//! inside registers with `zip`/`uzp`.
+//! inside registers with `zip`/`uzp`, and sub-blocks of at most [`portable::L1_BLOCK`]
+//! elements run depth-first to stay in L1 cache.
 
 use core::arch::aarch64::*;
 
 use super::Kernels;
 use super::crt::GARNER;
-use super::portable;
+use super::portable::{self, L1_BLOCK, inv_idx, reduces_x};
 use super::tables::{PRIMES, Prime, S};
 
 /// [`Prime::mont`]: `sqdmulh(a, w)` is `floor(a w / 2^31)`, and its difference with
@@ -54,14 +55,6 @@ fn zip2_64(a: int32x4_t, b: int32x4_t) -> int32x4_t {
     ))
 }
 
-/// `[t[2], t[3], t[2], t[3]]`, the twiddles of the `h = 2` stage for two blocks.
-#[target_feature(enable = "neon")]
-fn h2(t: &[i32]) -> int32x4_t {
-    let pair = [t[2], t[3], t[2], t[3]];
-    // SAFETY: `pair` has four elements.
-    unsafe { vld1q_s32(pair.as_ptr()) }
-}
-
 // The kernels. This module only builds with `target_feature = "neon"`, so calling the
 // `#[target_feature(enable = "neon")]` bodies is sound.
 
@@ -70,14 +63,24 @@ pub(crate) fn load(dst: &mut [i32], limbs: &[u64], p: Prime) {
     unsafe { load_neon(dst, limbs, p) }
 }
 
-pub(crate) fn forward(a: &mut [i32], p: Prime, fw: &[i32]) {
+pub(crate) fn forward(a: &mut [i32], p: Prime, zeta: &[i32]) {
     // SAFETY: NEON is enabled for this build.
-    unsafe { forward_neon(a, p, fw) }
+    unsafe { forward_neon::<false>(a, p, zeta) }
 }
 
-pub(crate) fn inverse(a: &mut [i32], p: Prime, iw: &[i32]) {
+pub(crate) fn forward_nega(a: &mut [i32], p: Prime, zeta: &[i32]) {
     // SAFETY: NEON is enabled for this build.
-    unsafe { inverse_neon(a, p, iw) }
+    unsafe { forward_neon::<true>(a, p, zeta) }
+}
+
+pub(crate) fn inverse(a: &mut [i32], p: Prime, zeta: &[i32]) {
+    // SAFETY: NEON is enabled for this build.
+    unsafe { inverse_neon::<false>(a, p, zeta) }
+}
+
+pub(crate) fn inverse_nega(a: &mut [i32], p: Prime, zeta: &[i32]) {
+    // SAFETY: NEON is enabled for this build.
+    unsafe { inverse_neon::<true>(a, p, zeta) }
 }
 
 pub(crate) fn pointwise(a: &mut [i32], b: &[i32], p: Prime) {
@@ -103,19 +106,9 @@ pub(super) fn garner_two(r1: &mut [i32], r2: &mut [i32]) {
     unsafe { garner_two_neon(r1, r2) }
 }
 
-pub(crate) fn load_twist(dst: &mut [i32], limbs: &[u64], p: Prime, w: &[i32]) {
-    // SAFETY: NEON is enabled for this build.
-    unsafe { load_twist_neon(dst, limbs, p, w) }
-}
-
 pub(crate) fn load_add(dst: &mut [i32], limbs: &[u64], p: Prime, sub: bool) {
     // SAFETY: NEON is enabled for this build.
     unsafe { load_add_neon(dst, limbs, p, sub) }
-}
-
-pub(crate) fn twist(a: &mut [i32], w: &[i32], p: Prime) {
-    // SAFETY: NEON is enabled for this build.
-    unsafe { twist_neon(a, w, p) }
 }
 
 pub(crate) fn fold_sub(dst: &mut [i32], src: &[i32], start: usize, neg: bool, p: Prime) {
@@ -128,9 +121,9 @@ pub(crate) fn halves(lo: &mut [i32], hi: &mut [i32], p: Prime) {
     unsafe { halves_neon(lo, hi, p) }
 }
 
-pub(crate) fn pair(r: &mut [i32], m: usize, iw: &[i32], p: Prime) {
+pub(crate) fn pair(r: &mut [i32], m: usize, p: Prime) {
     // SAFETY: NEON is enabled for this build.
-    unsafe { pair_neon(r, m, iw, p) }
+    unsafe { pair_neon(r, m, p) }
 }
 
 #[target_feature(enable = "neon")]
@@ -158,119 +151,359 @@ fn load_neon(dst: &mut [i32], limbs: &[u64], p: Prime) {
 }
 
 #[target_feature(enable = "neon")]
-fn forward_neon(a: &mut [i32], p: Prime, fw: &[i32]) {
+fn forward_neon<const NEGA: bool>(a: &mut [i32], p: Prime, zeta: &[i32]) {
     let n = a.len();
-    assert!(n.is_power_of_two() && n >= 8 && n <= fw.len());
-    let (qv, vv, qinv) = (vdupq_n_s32(p.q), vdupq_n_s32(p.v), vdupq_n_s32(p.qinv));
-    let ptr = a.as_mut_ptr();
+    let need = if NEGA { n } else { n / 2 };
+    assert!(n.is_power_of_two() && n >= 8 && zeta.len() >= need);
+    let mut stage = 0u32;
     let mut h = n / 2;
-    while h >= 4 {
-        let w = fw[h..2 * h].as_ptr();
-        for s in (0..n).step_by(2 * h) {
-            for j in (0..h).step_by(4) {
-                // SAFETY: `s + j + h + 4 <= n`, and `j + 4 <= h` twiddles.
-                unsafe {
-                    let (px, py) = (ptr.add(s + j), ptr.add(s + j + h));
-                    let (x, y) = (vld1q_s32(px), vld1q_s32(py));
-                    let w = vld1q_s32(w.add(j));
-                    let wq = vmulq_s32(w, qinv);
-                    vst1q_s32(px, reduce(vaddq_s32(x, y), qv, vv));
-                    vst1q_s32(py, mont(vsubq_s32(x, y), w, wq, qv));
-                }
-            }
-        }
+    let mut base = usize::from(NEGA);
+    while 2 * h > L1_BLOCK {
+        forward_stage_dispatch::<NEGA>(a, h, base, stage, p, zeta);
+        stage += 1;
         h /= 2;
+        base *= 2;
     }
-    let w2 = h2(fw);
-    let w2q = vmulq_s32(w2, qinv);
-    for i in (0..n).step_by(8) {
-        // SAFETY: `i + 8 <= n`.
-        unsafe {
-            let (v0, v1) = (vld1q_s32(ptr.add(i)), vld1q_s32(ptr.add(i + 4)));
-            // h = 2: pairs (0, 2), (1, 3) of each 4-element block.
-            let (x, y) = (zip1_64(v0, v1), zip2_64(v0, v1));
-            let (x, y) = (
-                reduce(vaddq_s32(x, y), qv, vv),
-                mont(vsubq_s32(x, y), w2, w2q, qv),
-            );
-            let (v0, v1) = (zip1_64(x, y), zip2_64(x, y));
-            // h = 1: pairs (0, 1), twiddle 1.
-            let (x, y) = (vuzp1q_s32(v0, v1), vuzp2q_s32(v0, v1));
-            let (x, y) = (
-                reduce(vaddq_s32(x, y), qv, vv),
-                reduce(vsubq_s32(x, y), qv, vv),
-            );
-            vst1q_s32(ptr.add(i), vzip1q_s32(x, y));
-            vst1q_s32(ptr.add(i + 4), vzip2q_s32(x, y));
+    for (k, chunk) in a.chunks_exact_mut(2 * h).enumerate() {
+        let mut ch = h;
+        let mut cstage = stage;
+        let mut cbase = base + k;
+        while ch >= 4 {
+            if !NEGA && k == 0 {
+                forward_stage_dispatch::<false>(chunk, ch, cbase, cstage, p, zeta);
+            } else {
+                forward_stage_dispatch::<true>(chunk, ch, cbase, cstage, p, zeta);
+            }
+            cstage += 1;
+            ch /= 2;
+            cbase *= 2;
+        }
+        // Fused h = 2 and h = 1 stages.
+        let rx2 = reduces_x(cstage);
+        match (!NEGA && k == 0, rx2) {
+            (true, false) => forward_last2::<false, false>(chunk, cbase, p, zeta),
+            (true, true) => forward_last2::<false, true>(chunk, cbase, p, zeta),
+            (false, false) => forward_last2::<true, false>(chunk, cbase, p, zeta),
+            (false, true) => forward_last2::<true, true>(chunk, cbase, p, zeta),
         }
     }
 }
 
-#[target_feature(enable = "neon")]
-fn inverse_neon(a: &mut [i32], p: Prime, iw: &[i32]) {
-    let n = a.len();
-    assert!(n.is_power_of_two() && n >= 8 && n <= iw.len());
-    let (qv, vv, qinv) = (vdupq_n_s32(p.q), vdupq_n_s32(p.v), vdupq_n_s32(p.qinv));
-    let ptr = a.as_mut_ptr();
-    let w2 = h2(iw);
-    let w2q = vmulq_s32(w2, qinv);
-    for i in (0..n).step_by(8) {
-        // SAFETY: `i + 8 <= n`.
-        unsafe {
-            let (v0, v1) = (vld1q_s32(ptr.add(i)), vld1q_s32(ptr.add(i + 4)));
-            // h = 1, twiddle 1, unreduced (`portable::reduces_x`).
-            let (x, y) = (vuzp1q_s32(v0, v1), vuzp2q_s32(v0, v1));
-            let (x, y) = (vaddq_s32(x, y), vsubq_s32(x, y));
-            let (v0, v1) = (vzip1q_s32(x, y), vzip2q_s32(x, y));
-            // h = 2 reduces x: `n >= 8`, so this is not the last stage.
-            let (x, y) = (zip1_64(v0, v1), zip2_64(v0, v1));
-            let (x, y) = (reduce(x, qv, vv), mont(y, w2, w2q, qv));
-            let (x, y) = (vaddq_s32(x, y), vsubq_s32(x, y));
-            vst1q_s32(ptr.add(i), zip1_64(x, y));
-            vst1q_s32(ptr.add(i + 4), zip2_64(x, y));
-        }
-    }
-    let mut h = 4;
-    while h < n {
-        match (portable::reduces_x(h), 2 * h == n) {
-            (false, false) => inverse_stage::<false, false>(a, h, p, iw),
-            (true, false) => inverse_stage::<true, false>(a, h, p, iw),
-            (false, true) => inverse_stage::<false, true>(a, h, p, iw),
-            (true, true) => inverse_stage::<true, true>(a, h, p, iw),
-        }
-        h *= 2;
-    }
-}
-
-/// One stage of [`inverse_neon`]: `h` is a multiple of 4, `a.len()` a multiple of `2 h`
-/// that the twiddles serve. `RX` and `LAST` are as in `portable::inverse_stage`.
 #[inline]
 #[target_feature(enable = "neon")]
-fn inverse_stage<const RX: bool, const LAST: bool>(a: &mut [i32], h: usize, p: Prime, iw: &[i32]) {
+fn forward_stage_dispatch<const ALL_TWIDDLES: bool>(
+    a: &mut [i32],
+    h: usize,
+    base: usize,
+    stage: u32,
+    p: Prime,
+    zeta: &[i32],
+) {
+    if reduces_x(stage) {
+        forward_stage::<ALL_TWIDDLES, true>(a, h, base, p, zeta);
+    } else {
+        forward_stage::<ALL_TWIDDLES, false>(a, h, base, p, zeta);
+    }
+}
+
+/// One CT forward stage for `h >= 4` (`h` a multiple of 4, `a.len()` a multiple of `2 h`).
+#[inline]
+#[target_feature(enable = "neon")]
+fn forward_stage<const ALL_TWIDDLES: bool, const RX: bool>(
+    a: &mut [i32],
+    h: usize,
+    base: usize,
+    p: Prime,
+    zeta: &[i32],
+) {
     let n = a.len();
-    assert!(h >= 4 && h.is_multiple_of(4) && n.is_multiple_of(2 * h) && n <= iw.len());
-    let (qv, vv, qinv) = (vdupq_n_s32(p.q), vdupq_n_s32(p.v), vdupq_n_s32(p.qinv));
+    let blocks = n / (2 * h);
+    assert!(
+        h >= 4 && h.is_multiple_of(4) && n.is_multiple_of(2 * h) && base + blocks <= zeta.len()
+    );
+    let (qv, vv) = (vdupq_n_s32(p.q), vdupq_n_s32(p.v));
     let ptr = a.as_mut_ptr();
-    let w = iw[h..2 * h].as_ptr();
-    for s in (0..n).step_by(2 * h) {
+    let start = if !ALL_TWIDDLES {
         for j in (0..h).step_by(4) {
-            // SAFETY: `n` is a multiple of `2 h` and `h` of 4, so `s + 2 h <= n` and
-            // `j + 4 <= h`: `s + j + h + 4 <= n`, and `j + 4 <= h` twiddles.
+            // SAFETY: `j + h + 4 <= 2 * h <= n`.
+            unsafe {
+                let (px, py) = (ptr.add(j), ptr.add(j + h));
+                let (mut x, mut y) = (vld1q_s32(px), vld1q_s32(py));
+                if RX {
+                    x = reduce(x, qv, vv);
+                    y = reduce(y, qv, vv);
+                }
+                vst1q_s32(px, vaddq_s32(x, y));
+                vst1q_s32(py, vsubq_s32(x, y));
+            }
+        }
+        1
+    } else {
+        0
+    };
+    for b in start..blocks {
+        let w_scalar = zeta[base + b];
+        let w = vdupq_n_s32(w_scalar);
+        let wq = vdupq_n_s32(p.wq(w_scalar));
+        let s = b * (2 * h);
+        for j in (0..h).step_by(4) {
+            // SAFETY: `s + j + h + 4 <= n`.
             unsafe {
                 let (px, py) = (ptr.add(s + j), ptr.add(s + j + h));
-                let w = vld1q_s32(w.add(j));
-                let wq = vmulq_s32(w, qinv);
                 let x = vld1q_s32(px);
                 let x = if RX { reduce(x, qv, vv) } else { x };
-                let y = mont(vld1q_s32(py), w, wq, qv);
-                let (sum, dif) = (vaddq_s32(x, y), vsubq_s32(x, y));
-                if LAST {
-                    vst1q_s32(px, reduce(sum, qv, vv));
-                    vst1q_s32(py, reduce(dif, qv, vv));
-                } else {
-                    vst1q_s32(px, sum);
-                    vst1q_s32(py, dif);
-                }
+                let t = mont(vld1q_s32(py), w, wq, qv);
+                vst1q_s32(px, vaddq_s32(x, t));
+                vst1q_s32(py, vsubq_s32(x, t));
+            }
+        }
+    }
+}
+
+/// Fused CT forward stages `h = 2` (reduces x if `RX2`) and `h = 1` (reduces x if `!RX2`,
+/// always reduces outputs), operating on 8 elements at a time.
+#[inline]
+#[target_feature(enable = "neon")]
+fn forward_last2<const ALL_TWIDDLES: bool, const RX2: bool>(
+    a: &mut [i32],
+    base2: usize,
+    p: Prime,
+    zeta: &[i32],
+) {
+    let n = a.len();
+    assert!(n.is_multiple_of(8) && 2 * base2 + n / 2 <= zeta.len());
+    let (qv, vv, qinv) = (vdupq_n_s32(p.q), vdupq_n_s32(p.v), vdupq_n_s32(p.qinv));
+    let ptr = a.as_mut_ptr();
+    let base1 = 2 * base2;
+    let start_i = if !ALL_TWIDDLES {
+        // First 8 elements: h = 2 blocks 0 (w = 1) and 1 (zeta[1]);
+        // h = 1 blocks 0 (w = 1), 1 (zeta[1]), 2 (zeta[2]), 3 (zeta[3]).
+        // SAFETY: `n >= 8`, `zeta.len() >= 4`.
+        unsafe {
+            let (v0, v1) = (vld1q_s32(ptr), vld1q_s32(ptr.add(4)));
+            let (x, y) = (zip1_64(v0, v1), zip2_64(v0, v1));
+            // Lane 0, 1 belong to block 0 (w = 1); lane 2, 3 belong to block 1 (zeta[1]).
+            let x0 = if RX2 { reduce(x, qv, vv) } else { x };
+            let y_red = if RX2 { reduce(y, qv, vv) } else { y };
+            let w2 = vdupq_n_s32(zeta[1]);
+            let w2q = vmulq_s32(w2, qinv);
+            let y_mul = mont(y, w2, w2q, qv);
+            let t = vreinterpretq_s32_s64(vcombine_s64(
+                vget_low_s64(vreinterpretq_s64_s32(y_red)),
+                vget_high_s64(vreinterpretq_s64_s32(y_mul)),
+            ));
+            let (x, y) = (vaddq_s32(x0, t), vsubq_s32(x0, t));
+            let (v0, v1) = (zip1_64(x, y), zip2_64(x, y));
+            // h = 1: lanes 0..4 hold pairs 0, 1, 2, 3. Lane 0 uses w = 1, lanes 1..3 use zeta[1..4].
+            let (x, y) = (vuzp1q_s32(v0, v1), vuzp2q_s32(v0, v1));
+            let x0 = if !RX2 { reduce(x, qv, vv) } else { x };
+            let y_red = if !RX2 { reduce(y, qv, vv) } else { y };
+            let w1 = vld1q_s32(zeta.as_ptr());
+            let y_mul = mont(y, w1, vmulq_s32(w1, qinv), qv);
+            let t = vsetq_lane_s32::<0>(vgetq_lane_s32::<0>(y_red), y_mul);
+            let (s, d) = (
+                reduce(vaddq_s32(x0, t), qv, vv),
+                reduce(vsubq_s32(x0, t), qv, vv),
+            );
+            vst1q_s32(ptr, vzip1q_s32(s, d));
+            vst1q_s32(ptr.add(4), vzip2q_s32(s, d));
+        }
+        8
+    } else {
+        0
+    };
+    let zptr = zeta.as_ptr();
+    for i in (start_i..n).step_by(8) {
+        let b2 = base2 + i / 4;
+        let b1 = base1 + i / 2;
+        // SAFETY: `i + 8 <= n`, `b2 + 2 <= zeta.len()`, `b1 + 4 <= zeta.len()`.
+        unsafe {
+            let (v0, v1) = (vld1q_s32(ptr.add(i)), vld1q_s32(ptr.add(i + 4)));
+            // h = 2: 2 blocks of 4 elements; twiddles `[z[b2], z[b2], z[b2+1], z[b2+1]]`.
+            let (x, y) = (zip1_64(v0, v1), zip2_64(v0, v1));
+            let w2_lo = vld1_s32(zptr.add(b2));
+            let w2 = vzip1q_s32(vcombine_s32(w2_lo, w2_lo), vcombine_s32(w2_lo, w2_lo));
+            let x0 = if RX2 { reduce(x, qv, vv) } else { x };
+            let t = mont(y, w2, vmulq_s32(w2, qinv), qv);
+            let (x, y) = (vaddq_s32(x0, t), vsubq_s32(x0, t));
+            let (v0, v1) = (zip1_64(x, y), zip2_64(x, y));
+            // h = 1: 4 blocks of 2 elements; twiddles `zeta[b1..b1+4]`.
+            let (x, y) = (vuzp1q_s32(v0, v1), vuzp2q_s32(v0, v1));
+            let w1 = vld1q_s32(zptr.add(b1));
+            let x0 = if !RX2 { reduce(x, qv, vv) } else { x };
+            let t = mont(y, w1, vmulq_s32(w1, qinv), qv);
+            let (s, d) = (
+                reduce(vaddq_s32(x0, t), qv, vv),
+                reduce(vsubq_s32(x0, t), qv, vv),
+            );
+            vst1q_s32(ptr.add(i), vzip1q_s32(s, d));
+            vst1q_s32(ptr.add(i + 4), vzip2q_s32(s, d));
+        }
+    }
+}
+
+#[target_feature(enable = "neon")]
+fn inverse_neon<const NEGA: bool>(a: &mut [i32], p: Prime, zeta: &[i32]) {
+    let n = a.len();
+    let need = if NEGA { n } else { n / 2 };
+    assert!(n.is_power_of_two() && n >= 8 && zeta.len() >= need);
+    let chunk_size = n.min(L1_BLOCK);
+    let top_blocks = n / chunk_size;
+    let top_base = if NEGA { top_blocks } else { 0 };
+    for (k, chunk) in a.chunks_exact_mut(chunk_size).enumerate() {
+        let shift1 = (chunk_size / 2).trailing_zeros();
+        let base1 = (top_base + k) << shift1;
+        let base2 = base1 >> 1;
+        if !NEGA && k == 0 {
+            inverse_first2::<false>(chunk, base1, base2, p, zeta);
+        } else {
+            inverse_first2::<true>(chunk, base1, base2, p, zeta);
+        }
+        let mut h = 4usize;
+        let mut shift = shift1 - 2;
+        while h < chunk_size {
+            let cbase = (top_base + k) << shift;
+            if !NEGA && k == 0 {
+                inverse_stage::<false>(chunk, h, cbase, p, zeta);
+            } else {
+                inverse_stage::<true>(chunk, h, cbase, p, zeta);
+            }
+            h *= 2;
+            shift = shift.saturating_sub(1);
+        }
+    }
+    let mut h = chunk_size;
+    let mut blocks = n / (2 * h);
+    while h < n {
+        let base = if NEGA { blocks } else { 0 };
+        inverse_stage::<NEGA>(a, h, base, p, zeta);
+        h *= 2;
+        blocks /= 2;
+    }
+}
+
+/// Fused GS inverse stages `h = 1` and `h = 2` on `a`, 8 elements at a time.
+#[inline]
+#[target_feature(enable = "neon")]
+fn inverse_first2<const ALL_TWIDDLES: bool>(
+    a: &mut [i32],
+    base1: usize,
+    base2: usize,
+    p: Prime,
+    zeta: &[i32],
+) {
+    let n = a.len();
+    assert!(n.is_multiple_of(8) && base1 + n / 2 <= zeta.len());
+    let (qv, vv, qinv) = (vdupq_n_s32(p.q), vdupq_n_s32(p.v), vdupq_n_s32(p.qinv));
+    let ptr = a.as_mut_ptr();
+    let start_i = if !ALL_TWIDDLES {
+        // First 8 elements:
+        // h = 1: b = 0 (w = 1), b = 1 (inv = 1), b = 2 (inv = 3), b = 3 (inv = 2).
+        // h = 2: b = 0 (w = 1), b = 1 (inv = 1).
+        // SAFETY: `n >= 8`, `zeta.len() >= 4`.
+        unsafe {
+            let (v0, v1) = (vld1q_s32(ptr), vld1q_s32(ptr.add(4)));
+            let (u, v) = (vuzp1q_s32(v0, v1), vuzp2q_s32(v0, v1));
+            let sum = reduce(vaddq_s32(u, v), qv, vv);
+            let dif0 = reduce(vsubq_s32(u, v), qv, vv);
+            let w1_arr = [0, zeta[1], zeta[3], zeta[2]];
+            let w1 = vld1q_s32(w1_arr.as_ptr());
+            let dif_mul = mont(vsubq_s32(v, u), w1, vmulq_s32(w1, qinv), qv);
+            let dif = vsetq_lane_s32::<0>(vgetq_lane_s32::<0>(dif0), dif_mul);
+            let (v0, v1) = (vzip1q_s32(sum, dif), vzip2q_s32(sum, dif));
+            // h = 2: lanes 0, 1 use w = 1; lanes 2, 3 use zeta[1].
+            let (u, v) = (zip1_64(v0, v1), zip2_64(v0, v1));
+            let sum = reduce(vaddq_s32(u, v), qv, vv);
+            let dif0 = reduce(vsubq_s32(u, v), qv, vv);
+            let w2 = vdupq_n_s32(zeta[1]);
+            let dif_mul = mont(vsubq_s32(v, u), w2, vmulq_s32(w2, qinv), qv);
+            let dif = vreinterpretq_s32_s64(vcombine_s64(
+                vget_low_s64(vreinterpretq_s64_s32(dif0)),
+                vget_high_s64(vreinterpretq_s64_s32(dif_mul)),
+            ));
+            vst1q_s32(ptr, zip1_64(sum, dif));
+            vst1q_s32(ptr.add(4), zip2_64(sum, dif));
+        }
+        8
+    } else {
+        0
+    };
+    let zptr = zeta.as_ptr();
+    for i in (start_i..n).step_by(8) {
+        // Within any 4 consecutive blocks starting at a multiple of 4 (b1 = base1 + i / 2 >= 4),
+        // all 4 lie in the same dyadic interval [m, 2m), so inv_idx reverses them in place:
+        // [inv(b1), inv(b1+1), inv(b1+2), inv(b1+3)] = [idx+3, idx+2, idx+1, idx] where idx = inv(b1+3).
+        // Similarly for h = 2: [inv(b2), inv(b2+1)] = [idx2+1, idx2] where idx2 = inv(b2+1).
+        let b1 = base1 + i / 2;
+        let b2 = base2 + i / 4;
+        let idx1 = inv_idx(b1 + 3);
+        let idx2 = inv_idx(b2 + 1);
+        // SAFETY: `i + 8 <= n`, `idx1 + 4 <= zeta.len()`, `idx2 + 2 <= zeta.len()`.
+        unsafe {
+            let (v0, v1) = (vld1q_s32(ptr.add(i)), vld1q_s32(ptr.add(i + 4)));
+            // h = 1: reverse 4 contiguous twiddles from `zeta[idx1..idx1+4]`.
+            let (u, v) = (vuzp1q_s32(v0, v1), vuzp2q_s32(v0, v1));
+            let w1_raw = vld1q_s32(zptr.add(idx1));
+            let w1 = vextq_s32::<2>(vrev64q_s32(w1_raw), vrev64q_s32(w1_raw));
+            let sum = reduce(vaddq_s32(u, v), qv, vv);
+            let dif = mont(vsubq_s32(v, u), w1, vmulq_s32(w1, qinv), qv);
+            let (v0, v1) = (vzip1q_s32(sum, dif), vzip2q_s32(sum, dif));
+            // h = 2: load `[z[idx2], z[idx2+1]]`, reverse and duplicate each -> `[z[idx2+1], z[idx2+1], z[idx2], z[idx2]]`.
+            let (u, v) = (zip1_64(v0, v1), zip2_64(v0, v1));
+            let w2_pair = vrev64_s32(vld1_s32(zptr.add(idx2)));
+            let w2_dup = vcombine_s32(w2_pair, w2_pair);
+            let w2 = vzip1q_s32(w2_dup, w2_dup);
+            let sum = reduce(vaddq_s32(u, v), qv, vv);
+            let dif = mont(vsubq_s32(v, u), w2, vmulq_s32(w2, qinv), qv);
+            vst1q_s32(ptr.add(i), zip1_64(sum, dif));
+            vst1q_s32(ptr.add(i + 4), zip2_64(sum, dif));
+        }
+    }
+}
+
+/// One GS inverse stage for `h >= 4` (`h` a multiple of 4, `a.len()` a multiple of `2 h`).
+#[inline]
+#[target_feature(enable = "neon")]
+fn inverse_stage<const ALL_TWIDDLES: bool>(
+    a: &mut [i32],
+    h: usize,
+    base: usize,
+    p: Prime,
+    zeta: &[i32],
+) {
+    let n = a.len();
+    let blocks = n / (2 * h);
+    assert!(
+        h >= 4 && h.is_multiple_of(4) && n.is_multiple_of(2 * h) && base + blocks <= zeta.len()
+    );
+    let (qv, vv) = (vdupq_n_s32(p.q), vdupq_n_s32(p.v));
+    let ptr = a.as_mut_ptr();
+    let start = if !ALL_TWIDDLES {
+        for j in (0..h).step_by(4) {
+            // SAFETY: `j + h + 4 <= 2 * h <= n`.
+            unsafe {
+                let (px, py) = (ptr.add(j), ptr.add(j + h));
+                let (u, v) = (vld1q_s32(px), vld1q_s32(py));
+                vst1q_s32(px, reduce(vaddq_s32(u, v), qv, vv));
+                vst1q_s32(py, reduce(vsubq_s32(u, v), qv, vv));
+            }
+        }
+        1
+    } else {
+        0
+    };
+    for b in start..blocks {
+        let w_scalar = zeta[inv_idx(base + b)];
+        let w = vdupq_n_s32(w_scalar);
+        let wq = vdupq_n_s32(p.wq(w_scalar));
+        let s = b * (2 * h);
+        for j in (0..h).step_by(4) {
+            // SAFETY: `s + j + h + 4 <= n`.
+            unsafe {
+                let (px, py) = (ptr.add(s + j), ptr.add(s + j + h));
+                let (u, v) = (vld1q_s32(px), vld1q_s32(py));
+                vst1q_s32(px, reduce(vaddq_s32(u, v), qv, vv));
+                vst1q_s32(py, mont(vsubq_s32(v, u), w, wq, qv));
             }
         }
     }
@@ -375,33 +608,6 @@ unsafe fn lift4(src: *const u32, i: usize, r32: int32x4_t) -> int32x4_t {
 }
 
 #[target_feature(enable = "neon")]
-fn load_twist_neon(dst: &mut [i32], limbs: &[u64], p: Prime, w: &[i32]) {
-    let m = 2 * limbs.len();
-    assert!(dst.len() >= m && w.len() >= m);
-    let (dst, tail) = dst.split_at_mut(m);
-    let (full, rest) = dst.as_chunks_mut::<4>();
-    let (pairs, last) = limbs.as_chunks::<2>();
-    let (twiddles, last_w) = w[..m].as_chunks::<4>();
-    let (qv, r32, qinv) = (vdupq_n_s32(p.q), vdupq_n_s32(p.r32), vdupq_n_s32(p.qinv));
-    for ((dst, src), w) in full.iter_mut().zip(pairs).zip(twiddles) {
-        // SAFETY: two limbs hold four `u32` halves; output and twiddle chunks hold
-        // four lanes each.
-        unsafe {
-            let w = vld1q_s32(w.as_ptr());
-            let wq = vmulq_s32(w, qinv);
-            vst1q_s32(
-                dst.as_mut_ptr(),
-                mont(lift4(src.as_ptr().cast(), 0, r32), w, wq, qv),
-            );
-        }
-    }
-    if let ([_, _], [_], [_, _]) = (&*rest, last, last_w) {
-        portable::load_twist(rest, last, p, last_w);
-    }
-    tail.fill(0);
-}
-
-#[target_feature(enable = "neon")]
 fn load_add_neon(dst: &mut [i32], limbs: &[u64], p: Prime, sub: bool) {
     let m = 2 * limbs.len();
     assert!(dst.len() >= m);
@@ -420,22 +626,6 @@ fn load_add_neon(dst: &mut [i32], limbs: &[u64], p: Prime, sub: bool) {
     }
     if let ([_, _], [_]) = (&*rest, last) {
         portable::load_add(rest, last, p, sub);
-    }
-}
-
-#[target_feature(enable = "neon")]
-fn twist_neon(a: &mut [i32], w: &[i32], p: Prime) {
-    let n = a.len();
-    assert!(n.is_multiple_of(4) && w.len() >= n);
-    let (qv, qinv) = (vdupq_n_s32(p.q), vdupq_n_s32(p.qinv));
-    for i in (0..n).step_by(4) {
-        // SAFETY: `i + 4 <= n`, within `a` and `w`.
-        unsafe {
-            let w = vld1q_s32(w.as_ptr().add(i));
-            let wq = vmulq_s32(w, qinv);
-            let x = a.as_mut_ptr().add(i);
-            vst1q_s32(x, mont(vld1q_s32(x), w, wq, qv));
-        }
     }
 }
 
@@ -481,20 +671,16 @@ fn halves_neon(lo: &mut [i32], hi: &mut [i32], p: Prime) {
 }
 
 #[target_feature(enable = "neon")]
-fn pair_neon(r: &mut [i32], m: usize, iw: &[i32], p: Prime) {
+fn pair_neon(r: &mut [i32], m: usize, p: Prime) {
     let n = r.len() - m;
     assert!(n < m && n.is_multiple_of(4) && m.is_multiple_of(n));
-    assert!(iw.len() >= m);
-    let (qv, vv, qinv) = (vdupq_n_s32(p.q), vdupq_n_s32(p.v), vdupq_n_s32(p.qinv));
-    let (r, w) = (r.as_mut_ptr(), iw.as_ptr());
+    let (qv, vv) = (vdupq_n_s32(p.q), vdupq_n_s32(p.v));
+    let r = r.as_mut_ptr();
     for b in (n..m).step_by(n) {
         for i in (0..n).step_by(4) {
-            // SAFETY: `b + i + 4 <= m` and `m + i + 4 <= m + n`, within `r`, `iw`.
+            // SAFETY: `b + i + 4 <= m` and `m + i + 4 <= m + n`, within `r`.
             unsafe {
-                let px = r.add(b + i);
-                let w = vld1q_s32(w.add(b + i));
-                let x = mont(vld1q_s32(px), w, vmulq_s32(w, qinv), qv);
-                vst1q_s32(px, x);
+                let x = vld1q_s32(r.add(b + i));
                 let ps = r.add(m + i);
                 vst1q_s32(ps, reduce(vsubq_s32(vld1q_s32(ps), x), qv, vv));
             }
@@ -503,11 +689,10 @@ fn pair_neon(r: &mut [i32], m: usize, iw: &[i32], p: Prime) {
     let (h, hq) = portable::half(p);
     let (h, hq) = (vdupq_n_s32(h), vdupq_n_s32(hq));
     for i in (0..n).step_by(4) {
-        // SAFETY: `i + 4 <= n` and `m + i + 4 <= m + n`, within `r`, `iw`.
+        // SAFETY: `i + 4 <= n` and `m + i + 4 <= m + n`, within `r`.
         unsafe {
             let (plo, phi) = (r.add(i), r.add(m + i));
-            let w = vld1q_s32(w.add(i));
-            let x = mont(vld1q_s32(plo), w, vmulq_s32(w, qinv), qv);
+            let x = vld1q_s32(plo);
             let s = vld1q_s32(phi);
             vst1q_s32(plo, mont(vaddq_s32(s, x), h, hq, qv));
             vst1q_s32(phi, mont(vsubq_s32(s, x), h, hq, qv));
@@ -520,13 +705,13 @@ impl Kernels {
         Kernels {
             load: self::load,
             forward: self::forward,
+            forward_nega: self::forward_nega,
             inverse: self::inverse,
+            inverse_nega: self::inverse_nega,
             pointwise: self::pointwise,
             square: self::square,
             garner: self::garner,
-            load_twist: self::load_twist,
             load_add: self::load_add,
-            twist: self::twist,
             fold_sub: self::fold_sub,
             halves: self::halves,
             pair: self::pair,
@@ -542,12 +727,12 @@ mod tests {
     use rand_xoshiro::rand_core::{Rng, SeedableRng};
 
     /// `inverse_stage` checks its contract in every build, not only with debug assertions:
-    /// here `a` is longer than the twiddles serve.
+    /// here `a` needs more twiddles than `zeta` provides.
     #[test]
-    #[should_panic(expected = "n <= iw.len()")]
+    #[should_panic(expected = "base + blocks <= zeta.len()")]
     fn inverse_stage_checks_its_contract() {
         // SAFETY: NEON is enabled for this build.
-        unsafe { inverse_stage::<false, false>(&mut [0; 16], 4, PRIMES[0], &[0; 8]) }
+        unsafe { inverse_stage::<true>(&mut [0; 16], 4, 2, PRIMES[0], &[0; 3]) }
     }
 
     #[test]

@@ -17,19 +17,21 @@ fn butterfly(index: usize, x: i32, y: i32, rx: bool) -> [i64; 2] {
 
 macro_rules! prime_proofs {
     ($reduce:ident, $normalize:ident, $load:ident, $scale:ident, $rx:ident, $lazy:ident, $index:expr) => {
-        /// A stage of `inverse` that reduces `x` (`portable::reduces_x`) takes values
-        /// below `2 q` and stores values below `1.25 q`.
+        /// A stage of `forward` that reduces `x` (`portable::reduces_x`) takes values
+        /// below `2 q + 128` (covering the `w = 1` block's Barrett slack) and stores
+        /// values below `1.25 q`.
         #[kani::proof]
         fn $rx() {
             let q = PRIMES[$index].q;
+            let in_bound = 2 * q + 128;
             let (x, y): (i32, i32) = (kani::any(), kani::any());
-            kani::assume(-2 * q < x && x < 2 * q && -2 * q < y && y < 2 * q);
+            kani::assume(-in_bound < x && x < in_bound && -in_bound < y && y < in_bound);
             let bound = q as i64 + q as i64 / 4;
             let [s, d] = butterfly($index, x, y, true);
             assert!(-bound < s && s < bound && -bound < d && d < bound);
         }
 
-        /// A stage of `inverse` that does not reduce takes values below `1.25 q` and
+        /// A stage of `forward` that does not reduce takes values below `1.25 q` and
         /// stores values below `1.9 q`, which is below `2 q` and `2^31`.
         #[kani::proof]
         fn $lazy() {

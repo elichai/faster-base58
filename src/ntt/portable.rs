@@ -3,7 +3,8 @@
 //!
 //! Values passed between kernels stay in `(-q, q)`: a sum or difference of two such
 //! values is below `2^31`, which [`Prime::reduce`] and [`Prime::mont`] accept. Inside
-//! `inverse`, values between stages can reach `2 q` (see [`reduces_x`]).
+//! `forward` and `forward_nega`, values between stages can reach `2 q` (see
+//! [`reduces_x`]).
 
 use super::tables::Prime;
 #[cfg(test)]
@@ -37,9 +38,24 @@ mod kernels;
     ))
 ))]
 pub(crate) use kernels::{
-    fold_sub, forward, garner, halves, inverse, load, pair, pointwise, square, twist,
+    fold_sub, forward, forward_nega, garner, halves, inverse, inverse_nega, load, pair, pointwise,
+    square,
 };
 
+/// Cache-blocking chunk size in elements (16 KiB of `i32`s) for CT/GS transforms.
+/// Once a sub-block reaches this size, all inner stages run depth-first while the block
+/// stays resident in L1 cache.
+pub(crate) const L1_BLOCK: usize = 4096;
+
+/// Inverse twiddle index for forward block index `b` (`b >= 1`): if `b = m + j` with `m`
+/// a power of two and `0 <= j < m`, `zeta_inv[b] = -zeta[2 m - 1 - j] = -zeta[3 m - 1 - b]`.
+/// The GS butterfly computes `(v - u) * zeta[inv_idx(b)]` to avoid negating `zeta`.
+#[inline(always)]
+pub(crate) fn inv_idx(b: usize) -> usize {
+    debug_assert!(b >= 1);
+    let m = 1usize << b.ilog2();
+    3 * m - 1 - b
+}
 /// A 32-bit coefficient mod `q`, in `(-q, q)`.
 #[inline(always)]
 pub(crate) fn load_one(c: u32, p: Prime) -> i32 {
@@ -55,39 +71,22 @@ fn lift(c: u32, p: Prime) -> i32 {
     x + ((x >> 31) & p.r32)
 }
 
-/// `load`, with coefficient `i` multiplied by the root `w[i]` stands for (see
-/// `twist`). Requires `w.len() >= 2 * limbs.len()`.
-#[inline(always)]
-pub(crate) fn load_twist(dst: &mut [i32], limbs: &[u64], p: Prime, w: &[i32]) {
-    let (head, rest) = dst.split_at_mut(2 * limbs.len());
-    let w = &w[..head.len()];
-    let pairs = head.as_chunks_mut::<2>().0.iter_mut().zip(limbs);
-    for ((d, &l), w) in pairs.zip(w.as_chunks::<2>().0) {
-        // `|lift| < 2^31` and `|w| <= q / 2`: `mont` gives below `0.75 q`.
-        *d = [
-            p.mont(lift(l as u32, p), w[0], p.wq(w[0])),
-            p.mont(lift((l >> 32) as u32, p), w[1], p.wq(w[1])),
-        ];
-    }
-    rest.fill(0);
-}
-
-/// Whether stage `h` of `inverse` reduces `x` before its butterflies `x ± mont(y, w)`:
-/// `log2(h)` odd. Only the last stage also reduces its outputs.
+/// Whether stage `s` (0-indexed from the outermost stage `h = n / 2`) of forward CT
+/// reduces `x` before its butterflies `x ± mont(y, w)`: `s` odd. Only the last stage
+/// (`h = 1`) also reduces its outputs.
 ///
 /// With `|w| <= q / 2`, `|mont(y, w)| <= |y| q / 2^33 + q / 2`, and every prime has
-/// `q / 2^32 < 0.2325`. The input is in `(-q, q)`, so the `h = 1` stage, whose twiddle
-/// is 1, stores less than `2 q`. A stage that reduces `x` to `q / 2 + 32` from below
-/// `2 q` stores less than `q + 0.2325 q + 32 < 1.25 q`; the next one adds or subtracts
-/// below `0.5 q + 0.1454 q`, so it stores less than `1.9 q < 2^31`, below `2 q` again.
-/// The last stage's sums are below `1.9 q` either way, and their reductions return
-/// the output to `(-q, q)`. `ntt::proofs` checks both kinds of butterfly for every
-/// prime. Reducing both outputs of every other stage instead needs twice the
-/// reductions; the NEON inverse then took 1.14–1.19 times as long (M5, `2^10` to
-/// `2^18` points).
+/// `q / 2^32 < 0.2325`. The input is in `(-q, q)`, so stage `s = 0` (`w = 1` for cyclic
+/// or `w = zeta[1]` for negacyclic) stores less than `2 q`. A stage that reduces `x` to
+/// `q / 2 + 32` from below `2 q + 128` stores less than `q + 0.2325 q + 32 < 1.25 q`
+/// (and at most `q + 64` in the `w = 1` block, which reduces both `x` and `y`). The next
+/// stage adds or subtracts below `0.5 q + 0.1454 q` (storing below `1.9 q`), or doubles
+/// the `w = 1` block to at most `2 q + 128 < 2^31`. The last stage's sums fit in `i32`
+/// either way, and their reductions return the output to `(-q, q)`. `ntt::proofs` checks
+/// both kinds of butterfly for every prime.
 #[inline(always)]
-pub(crate) fn reduces_x(h: usize) -> bool {
-    h.trailing_zeros() % 2 == 1
+pub(crate) fn reduces_x(stage: u32) -> bool {
+    stage % 2 == 1
 }
 
 /// Adds (or, with `sub`, subtracts) the 32-bit halves of `limbs` to `dst`, element by
@@ -123,8 +122,8 @@ mod tests {
         if n == 2 {
             return q - 1;
         }
-        // fw[n/2 + 1] is w_n in Montgomery form; strip the 2^32.
-        modq(t.fw()[n / 2 + 1] as i128, p.q) * pow(1 << 32, q - 2, q) % q
+        // `zeta[n / 4]` has bitrev(n / 4, log - 1) = 1, so it is `w_n` in Montgomery form.
+        modq(t.zeta()[n / 4] as i128, p.q) * pow(1 << 32, q - 2, q) % q
     }
 
     fn bitrev(i: usize, log: u32) -> usize {
@@ -140,7 +139,7 @@ mod tests {
                 let n = 1 << log;
                 let x: Vec<i32> = samples(&mut rng, p.q, n)[..n].to_vec();
                 let mut a = x.clone();
-                forward(&mut a, p, tw.fw());
+                forward(&mut a, p, tw.zeta());
                 let w = root(p, tw, n);
                 let q = p.q as u64;
                 for (j, &got) in a.iter().enumerate() {
@@ -157,18 +156,43 @@ mod tests {
     }
 
     #[test]
+    fn forward_nega_is_a_twisted_dft() {
+        let mut rng = Xoshiro256PlusPlus::seed_from_u64(26);
+        let tables = Tables::new(8);
+        for (p, tw) in PRIMES.into_iter().zip(&tables.tw) {
+            for log in 1..=7 {
+                let n = 1 << log;
+                let x: Vec<i32> = samples(&mut rng, p.q, n)[..n].to_vec();
+                let mut a = x.clone();
+                forward_nega(&mut a, p, tw.zeta());
+                // Negacyclic frequencies are odd powers of `w_(2n)`: `w^(2*bitrev(j, log) + 1)`.
+                let w = root(p, tw, 2 * n);
+                let q = p.q as u64;
+                for (j, &got) in a.iter().enumerate() {
+                    let exp = 2 * bitrev(j, log) as u64 + 1;
+                    let wk = pow(w, exp, q);
+                    let want = x
+                        .iter()
+                        .rev()
+                        .fold(0, |acc, &v| (acc * wk + modq(v as i128, p.q)) % q);
+                    assert_eq!(modq(got as i128, p.q), want, "n {n}, j {j}");
+                    assert!(got.abs() < p.q);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn inverse_undoes_forward() {
         let mut rng = Xoshiro256PlusPlus::seed_from_u64(21);
-        let tables = Tables::new(12);
+        let tables = Tables::new(14);
         for (p, tw) in PRIMES.into_iter().zip(&tables.tw) {
-            for log in 1..=12 {
+            for log in 1..=14 {
                 let n = 1 << log;
                 let x = samples(&mut rng, p.q, n)[..n].to_vec();
                 let mut a = x.clone();
-                forward(&mut a, p, tw.fw());
-                let mut iw = vec![0; n];
-                let iw = tw.inverse(&mut iw);
-                inverse(&mut a, p, iw);
+                forward(&mut a, p, tw.zeta());
+                inverse(&mut a, p, tw.zeta());
                 for (&got, &x) in a.iter().zip(&x) {
                     assert_eq!(
                         modq(got as i128, p.q),
@@ -176,6 +200,19 @@ mod tests {
                         "n {n}"
                     );
                     assert!(got.abs() < p.q);
+                }
+                if log < 14 {
+                    let mut a = x.clone();
+                    forward_nega(&mut a, p, tw.zeta());
+                    inverse_nega(&mut a, p, tw.zeta());
+                    for (&got, &x) in a.iter().zip(&x) {
+                        assert_eq!(
+                            modq(got as i128, p.q),
+                            modq(x as i128 * n as i128, p.q),
+                            "nega n {n}"
+                        );
+                        assert!(got.abs() < p.q);
+                    }
                 }
             }
         }
@@ -225,23 +262,31 @@ mod tests {
         }
     }
 
+    /// Regression test: in the `w = 1` block of `forward`, `p.reduce` can return up to
+    /// `q / 2 + 2` (within `q / 2 + 32`), so two consecutive `w = 1` additions can exceed
+    /// `2 q` by a few units (e.g. `2 * q1 + 6` for `a = [249_561_089; 16]`) while staying
+    /// well below `2^31`.
     #[test]
-    fn load_twist_multiplies() {
-        let mut rng = Xoshiro256PlusPlus::seed_from_u64(25);
-        let tables = Tables::new(7);
-        let mut limbs = vec![0, u64::MAX, 1 << 63, (1 << 31) | (1 << 63), 0x8000_0000];
-        limbs.extend((0..27).map(|_| rng.next_u64()));
+    fn forward_handles_barrett_slack_in_unit_block() {
+        let tables = Tables::new(5);
         for (p, tw) in PRIMES.into_iter().zip(&tables.tw) {
-            let (w, q) = (root(p, tw, 128), p.q as u64);
-            let mut dst = vec![0x5A5A_5A5A; 2 * limbs.len() + 7];
-            load_twist(&mut dst, &limbs, p, &tw.fw()[64..]);
-            for (i, &got) in dst.iter().enumerate() {
-                let c = limbs
-                    .get(i / 2)
-                    .map_or(0, |&l| (l >> (32 * (i % 2))) as u32);
-                let want = c as u64 % q * pow(w, i as u64, q) % q;
-                assert_eq!(modq(got as i128, p.q), want, "{i}");
-                assert!(got.abs() < p.q);
+            let quarter = (p.q / 4 + 1).min(p.q - 1);
+            for val in [quarter, -quarter, p.q - 1, 1 - p.q] {
+                for n in [16usize, 32] {
+                    let x = vec![val; n];
+                    let mut a = x.clone();
+                    forward(&mut a, p, tw.zeta());
+                    inverse(&mut a, p, tw.zeta());
+                    for (&got, &orig) in a.iter().zip(&x) {
+                        assert_eq!(
+                            modq(got as i128, p.q),
+                            modq(orig as i128 * n as i128, p.q),
+                            "q {}, val {val}, n {n}",
+                            p.q
+                        );
+                        assert!(got.abs() < p.q);
+                    }
+                }
             }
         }
     }

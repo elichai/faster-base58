@@ -209,12 +209,12 @@ exclude first-use setup. See [cache and memory costs](docs/performance.md#cache-
 | Cache family | Maximum retained heap payload across production classes |
 | --- | ---: |
 | Encoding and decoding Matrix tables | 18,617,760 B (17.8 MiB) |
-| NTT twiddles | 9,436,416 B (9.0 MiB) |
-| **Combined** | **28,054,176 B (26.8 MiB)** |
+| NTT twiddles | 3,145,536 B (3.0 MiB) |
+| **Combined** | **21,763,296 B (20.8 MiB)** |
 
 This is retained table capacity, **not a limit on total active heap**: per-call
 scratch, larger owned tables, allocator overhead and concurrent calls add to it.
-The static headers of the cache families take 2,176 bytes when present. None of
+The static headers of the cache families take 1,720 bytes when present. None of
 these figures measures RSS. [Memory and algorithm details](DESIGN.md#heap-stack-and-cache-costs).
 
 ## Linked size

@@ -15,7 +15,7 @@ impl Tables {
     /// is a prefix of a larger one, so the largest initialized table that fits serves; a
     /// size is built only when none is cached yet, and then kept. Requires
     /// `1 <= log <= CACHE_MAX_LOG`. Each log retains
-    /// `12 * (2^log + min(2^log, INVERSE_POINTS))` data bytes.
+    /// `6 * 2^log` data bytes (`2^(log - 1)` `i32`s per prime).
     pub fn cached(log: u32) -> &'static Tables {
         assert!(
             (1..=CACHE_MAX_LOG).contains(&log),
@@ -40,10 +40,7 @@ pub fn cache_memory() -> (
 ) {
     let rows = core::array::from_fn(|log| match CACHE.get(log).and_then(OnceLock::get) {
         Some(t) => {
-            let bytes =
-                t.tw.iter()
-                    .map(|tw| tw.roots.len() * size_of::<i32>())
-                    .sum();
+            let bytes = t.tw.iter().map(|tw| tw.zeta.len() * size_of::<i32>()).sum();
             (log as u32, true, bytes, bytes)
         }
         None => (log as u32, false, 0, 0),
