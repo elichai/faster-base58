@@ -14,9 +14,6 @@ pub(super) mod cache;
 /// Every prime is `1 mod 2^MAX_LOG`, so transforms have at most `2^MAX_LOG` points.
 pub(crate) const MAX_LOG: u32 = 23;
 
-/// Larger inverse transforms reuse product scratch instead of retaining more roots.
-pub(super) const INVERSE_POINTS: usize = 1 << 16;
-
 /// Barrett shift: [`Prime::reduce`] estimates `x / q` as
 /// `round(floor(x * v / 2^31) / 2^S)`.
 pub(crate) const S: i32 = 26;
@@ -153,91 +150,43 @@ const fn balance(x: u64, q: u64) -> i32 {
 
 /// Montgomery twiddles for one prime and transforms of up to `2^log` points.
 ///
-/// `fw[h + j]` is `w_2h^j` in Montgomery form, balanced, for `j < h` and
-/// `h = 1, 2, 4, ..`. Here `w_2h` is a primitive `2h`-th root of unity and
-/// `w_2h = w_4h^2`. Inverse roots through [`INVERSE_POINTS`] are retained; larger
-/// inverse transforms generate the remaining stages in product scratch.
-/// One boxed buffer holds the forward table followed by the inverse prefix.
-/// Montgomery companions are derived with [`Prime::wq`] when loaded. Index 0 is
-/// unused. Stage `h` needs only `h` values, so the table serves every transform of
-/// up to `2^log` points.
+/// `zeta[b]` is `w_N^(bitrev(b, log - 1))` in Montgomery form, balanced in
+/// `[-(q - 1) / 2, (q - 1) / 2]`, for `0 <= b < N / 2 = 2^(log - 1)` where `w_N` is a
+/// primitive `N`-th root of unity. Because `w_(2N)^2 = w_N` and `bitrev(b, log) = 2 *
+/// bitrev(b, log - 1)`, the entry `zeta[b]` is independent of `log`, so a smaller table
+/// is an exact prefix of a larger one.
+///
+/// Inverse roots need no separate table: `zeta[0] = to_mont(1)`, and for every dyadic
+/// interval `m = 1, 2, 4, ..` and `0 <= j < m`, `zeta[m + j]^-1 = -zeta[2 m - 1 - j]`.
+/// Montgomery companions are derived with [`Prime::wq`] when loaded.
 pub(crate) struct Twiddles {
-    roots: Box<[i32]>,
-    fw_len: usize,
+    zeta: Box<[i32]>,
 }
 
 impl Twiddles {
     #[inline]
-    pub(super) fn fw(&self) -> &[i32] {
-        &self.roots[..self.fw_len]
-    }
-
-    #[inline]
-    pub(super) fn iw(&self) -> &[i32] {
-        &self.roots[self.fw_len..]
+    pub(super) fn zeta(&self) -> &[i32] {
+        &self.zeta
     }
 
     fn new(p: Prime, root: u32, log: u32) -> Self {
-        let (n, q) = (1usize << log, p.q as u64);
-        // `root^(2^(23 - log))` has order exactly `n`.
-        let w = (log..MAX_LOG).fold(root as u64, |w, _| w * w % q) as u32;
-        let mut roots = vec![0; n + n.min(INVERSE_POINTS)].into_boxed_slice();
-        let (fw, iw) = roots.split_at_mut(n);
-        // The top stage, h = n / 2, holds powers of `w`. After `lead` serial steps,
-        // `lead` chains a stride apart are independent, so the loop vectorizes.
-        let h = n / 2;
-        let lead = h.min(8);
-        let wm = p.to_mont(w);
-        let mut x = p.balance(p.r32);
-        for j in 0..lead {
-            fw[h + j] = x;
-            x = p.balance(p.mont(x, wm, p.wq(wm)));
-        }
-        let (s, sq) = (x, p.wq(x));
-        for j in h + lead..n {
-            fw[j] = p.balance(p.mont(fw[j - lead], s, sq));
-        }
-        // Lower stages: w_2h^j = w_4h^2j.
-        let mut h = n / 4;
-        while h >= 1 {
-            for j in 0..h {
-                fw[h + j] = fw[2 * h + 2 * j];
+        let (len, q) = (1usize << (log - 1), p.q as u64);
+        let mut zeta = vec![0; len].into_boxed_slice();
+        zeta[0] = p.balance(p.r32);
+        let mut m = 1;
+        while m < len {
+            // `root^(2^(MAX_LOG - 2) / m)` has order `4 m`: `zeta[m + j] = zeta[j] * w_(4 m)`.
+            let shift = MAX_LOG - 2 - m.trailing_zeros();
+            let w = (0..shift).fold(root as u64, |w, _| w * w % q) as u32;
+            let wm = p.to_mont(w);
+            let wmq = p.wq(wm);
+            let (prev, next) = zeta.split_at_mut(m);
+            for (dst, &src) in next[..m].iter_mut().zip(prev.iter()) {
+                *dst = p.balance(p.mont(src, wm, wmq));
             }
-            h /= 2;
+            m *= 2;
         }
-        let mut h = 1;
-        while h < iw.len() {
-            invert_roots(&mut iw[h..2 * h], &fw[h..2 * h]);
-            h *= 2;
-        }
-        Twiddles { roots, fw_len: n }
-    }
-
-    /// Inverse roots for a transform of `dst.len()` points, using a table prefix.
-    pub(super) fn inverse<'a>(&'a self, dst: &'a mut [i32]) -> &'a [i32] {
-        let n = dst.len();
-        let (fw, iw) = (self.fw(), self.iw());
-        assert!(n.is_power_of_two() && n >= 2 && n <= fw.len());
-        if n <= iw.len() {
-            return &iw[..n];
-        }
-        dst[..iw.len()].copy_from_slice(iw);
-        let mut h = iw.len();
-        while h < n {
-            invert_roots(&mut dst[h..2 * h], &fw[h..2 * h]);
-            h *= 2;
-        }
-        dst
-    }
-}
-
-/// Inverse roots of one stage: `w^-j = -w^(h-j)` for `j > 0`, since `w^h = -1`.
-pub(super) fn invert_roots(dst: &mut [i32], fw: &[i32]) {
-    assert!(fw.len().is_power_of_two());
-    assert_eq!(dst.len(), fw.len());
-    dst[0] = fw[0];
-    for (dst, &fw) in dst[1..].iter_mut().zip(fw[1..].iter().rev()) {
-        *dst = -fw;
+        Twiddles { zeta }
     }
 }
 
@@ -386,44 +335,9 @@ pub(crate) mod tests {
         for log in [1, 5, 10, 15] {
             let small = Tables::new(log);
             for (s, b) in small.tw.iter().zip(&big.tw) {
-                for (x, y) in [(s.fw(), b.fw()), (s.iw(), b.iw())] {
-                    assert_eq!(x[..], y[..x.len()], "log {log}");
-                }
+                assert_eq!(s.zeta(), &b.zeta()[..s.zeta().len()], "log {log}");
             }
         }
-    }
-
-    #[test]
-    fn inverse_roots_use_only_the_requested_prefix() {
-        let big = Tables::new(18);
-        for log in [1, 2, 5, 16, 17, 18] {
-            let small = Tables::new(log);
-            let n = 1 << log;
-            for (s, b) in small.tw.iter().zip(&big.tw) {
-                let mut want = vec![0; n];
-                let want = s.inverse(&mut want);
-                let mut got = vec![i32::MIN; n + 4];
-                let roots = b.inverse(&mut got[..n]);
-                assert_eq!(roots, want);
-                assert_eq!(roots[0], 0);
-                if n <= INVERSE_POINTS {
-                    assert_eq!(roots.as_ptr(), b.iw().as_ptr());
-                }
-                assert_eq!(got[n..], [i32::MIN; 4]);
-            }
-        }
-    }
-
-    #[test]
-    #[should_panic(expected = "n.is_power_of_two()")]
-    fn inverse_roots_reject_partial_stages() {
-        Tables::new(3).tw[0].inverse(&mut [0; 7]);
-    }
-
-    #[test]
-    #[should_panic(expected = "assertion `left == right` failed")]
-    fn inverse_stage_rejects_mismatched_lengths() {
-        invert_roots(&mut [0; 2], &[1; 4]);
     }
 
     /// Values of magnitude below `bound`: the edges, then `count` random ones.
@@ -479,19 +393,15 @@ pub(crate) mod tests {
 
     #[test]
     fn twiddle_heap_budget() {
-        assert!(size_of::<Twiddles>() <= 3 * size_of::<usize>());
-        for (log, kib) in [(16, 1536), (18, 3840)] {
+        assert!(size_of::<Twiddles>() <= 2 * size_of::<usize>());
+        for (log, kib) in [(16, 384), (18, 1536)] {
             let t = Tables::new(log);
             for tw in &t.tw {
-                assert_eq!(tw.iw().len(), (1 << log).min(INVERSE_POINTS));
-                assert_eq!(
-                    tw.fw().as_ptr().wrapping_add(tw.fw().len()),
-                    tw.iw().as_ptr()
-                );
+                assert_eq!(tw.zeta().len(), 1 << (log - 1));
             }
             let bytes =
                 t.tw.iter()
-                    .map(|tw| tw.roots.len() * size_of::<i32>())
+                    .map(|tw| tw.zeta.len() * size_of::<i32>())
                     .sum::<usize>();
             assert!(
                 bytes <= kib * 1024,
@@ -505,24 +415,36 @@ pub(crate) mod tests {
         for log in (1..=12).chain([16, 17]) {
             let t = Tables::new(log);
             for ((p, (_, root)), tw) in PRIMES.iter().zip(PRIMES_AND_ROOTS).zip(&t.tw) {
-                let mut iw = vec![0; 1 << log];
-                let iw = tw.inverse(&mut iw);
+                let zeta = tw.zeta();
                 let q = p.q as u64;
                 let r = (1u64 << 32) % q;
-                let mut h = 1;
-                while h < 1 << log {
-                    // w_2h = root^(2^23 / 2h).
-                    let w = pow(root as u64, (1 << 23) / (2 * h as u64), q);
-                    for j in 0..h {
-                        let want = pow(w, j as u64, q) * r % q;
-                        let got = modq(tw.fw()[h + j] as i128, p.q);
-                        assert_eq!(got, want, "log {log}, h {h}, j {j}");
-                        // Montgomery forms of x and 1/x multiply to 2^64.
-                        let prod = tw.fw()[h + j] as i128 * iw[h + j] as i128;
-                        assert_eq!(modq(prod, p.q), r * r % q);
-                        assert!(tw.fw()[h + j].abs() <= p.q / 2 && iw[h + j].abs() <= p.q / 2);
+                let n = 1usize << log;
+                let w = pow(root as u64, (1 << MAX_LOG) / n as u64, q);
+                let bits = log - 1;
+                for (b, &z) in zeta.iter().enumerate() {
+                    let rev = if bits == 0 {
+                        0
+                    } else {
+                        b.reverse_bits() >> (usize::BITS - bits)
+                    };
+                    let want = pow(w, rev as u64, q) * r % q;
+                    assert_eq!(modq(z as i128, p.q), want, "log {log}, b {b}");
+                    assert!(z.abs() <= p.q / 2);
+                }
+                // Dyadic inverse identity: zeta[m + j] * (-zeta[2m - 1 - j]) = 2^64 mod q.
+                let r2 = r * r % q;
+                let mut m = 1;
+                while m < zeta.len() {
+                    for j in 0..m {
+                        let prod = zeta[m + j] as i128 * (-zeta[2 * m - 1 - j]) as i128;
+                        assert_eq!(modq(prod, p.q), r2, "log {log}, m {m}, j {j}");
+                        let b = m + j;
+                        if 2 * b + 1 < zeta.len() {
+                            let sq = p.mont(zeta[2 * b], zeta[2 * b], p.wq(zeta[2 * b]));
+                            assert_eq!(modq(sq as i128, p.q), modq(zeta[b] as i128, p.q));
+                        }
                     }
-                    h *= 2;
+                    m *= 2;
                 }
             }
         }

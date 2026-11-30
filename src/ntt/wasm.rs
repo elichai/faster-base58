@@ -9,7 +9,7 @@ use core::arch::wasm32::*;
 
 use super::Kernels;
 use super::crt::GARNER;
-use super::portable;
+use super::portable::{self, L1_BLOCK, inv_idx, reduces_x};
 use super::tables::{PRIMES, Prime, S};
 
 /// The high halves of the four signed products `a[i] b[i]`, given as two `i64x2`.
@@ -112,140 +112,368 @@ pub(crate) fn load(dst: &mut [i32], limbs: &[u64], p: Prime) {
     dst[m..].fill(0);
 }
 
-/// `[t[2], t[3], t[2], t[3]]`, the twiddles of the `h = 2` stage for two blocks.
-#[inline(always)]
-fn h2(t: &[i32]) -> v128 {
-    i32x4(t[2], t[3], t[2], t[3])
+pub(crate) fn forward(a: &mut [i32], p: Prime, zeta: &[i32]) {
+    forward_core::<false>(a, p, zeta);
 }
 
-pub(crate) fn forward(a: &mut [i32], p: Prime, fw: &[i32]) {
+pub(crate) fn forward_nega(a: &mut [i32], p: Prime, zeta: &[i32]) {
+    forward_core::<true>(a, p, zeta);
+}
+
+fn forward_core<const NEGA: bool>(a: &mut [i32], p: Prime, zeta: &[i32]) {
     let n = a.len();
-    assert!(n.is_power_of_two() && n >= 8 && n <= fw.len());
-    let (qv, vv, qinv) = consts(p);
+    let need = if NEGA { n } else { n / 2 };
+    assert!(n.is_power_of_two() && n >= 8 && zeta.len() >= need);
+    let mut stage = 0u32;
+    let mut h = n / 2;
+    let mut base = usize::from(NEGA);
+    while 2 * h > L1_BLOCK {
+        forward_stage_dispatch::<NEGA>(a, h, base, stage, p, zeta);
+        stage += 1;
+        h /= 2;
+        base *= 2;
+    }
+    for (k, chunk) in a.chunks_exact_mut(2 * h).enumerate() {
+        let mut ch = h;
+        let mut cstage = stage;
+        let mut cbase = base + k;
+        while ch >= 4 {
+            if !NEGA && k == 0 {
+                forward_stage_dispatch::<false>(chunk, ch, cbase, cstage, p, zeta);
+            } else {
+                forward_stage_dispatch::<true>(chunk, ch, cbase, cstage, p, zeta);
+            }
+            cstage += 1;
+            ch /= 2;
+            cbase *= 2;
+        }
+        let rx2 = reduces_x(cstage);
+        match (!NEGA && k == 0, rx2) {
+            (true, false) => forward_last2::<false, false>(chunk, cbase, p, zeta),
+            (true, true) => forward_last2::<false, true>(chunk, cbase, p, zeta),
+            (false, false) => forward_last2::<true, false>(chunk, cbase, p, zeta),
+            (false, true) => forward_last2::<true, true>(chunk, cbase, p, zeta),
+        }
+    }
+}
+
+#[inline(always)]
+fn forward_stage_dispatch<const ALL_TWIDDLES: bool>(
+    a: &mut [i32],
+    h: usize,
+    base: usize,
+    stage: u32,
+    p: Prime,
+    zeta: &[i32],
+) {
+    if reduces_x(stage) {
+        forward_stage::<ALL_TWIDDLES, true>(a, h, base, p, zeta);
+    } else {
+        forward_stage::<ALL_TWIDDLES, false>(a, h, base, p, zeta);
+    }
+}
+
+#[inline(always)]
+fn forward_stage<const ALL_TWIDDLES: bool, const RX: bool>(
+    a: &mut [i32],
+    h: usize,
+    base: usize,
+    p: Prime,
+    zeta: &[i32],
+) {
+    let n = a.len();
+    let blocks = n / (2 * h);
+    assert!(
+        h >= 4 && h.is_multiple_of(4) && n.is_multiple_of(2 * h) && base + blocks <= zeta.len()
+    );
+    let (qv, vv, _) = consts(p);
     let c = [qv, vv];
     let ptr = a.as_mut_ptr();
-    let mut h = n / 2;
-    while h >= 4 {
-        let w = fw[h..2 * h].as_ptr();
-        for s in (0..n).step_by(2 * h) {
-            for j in (0..h).step_by(4) {
-                let [qv, vv] = fresh(&c);
-                // SAFETY: `s + j + h + 4 <= n`, and `j + 4 <= h` twiddles.
-                unsafe {
-                    let (px, py) = (ptr.add(s + j), ptr.add(s + j + h));
-                    let (x, y) = (ld(px), ld(py));
-                    let w = ld(w.add(j));
-                    let wq = i32x4_mul(w, qinv);
-                    st(px, reduce(i32x4_add(x, y), qv, vv));
-                    st(py, mont(i32x4_sub(x, y), w, wq, qv));
+    let start = if !ALL_TWIDDLES {
+        for j in (0..h).step_by(4) {
+            let [_, vv] = fresh(&c);
+            // SAFETY: `j + h + 4 <= 2 * h <= n`.
+            unsafe {
+                let (px, py) = (ptr.add(j), ptr.add(j + h));
+                let (mut x, mut y) = (ld(px), ld(py));
+                if RX {
+                    x = reduce(x, qv, vv);
+                    y = reduce(y, qv, vv);
                 }
+                st(px, i32x4_add(x, y));
+                st(py, i32x4_sub(x, y));
             }
         }
-        h /= 2;
-    }
-    let w2 = h2(fw);
-    let w2q = i32x4_mul(w2, qinv);
-    let c = [qv, vv, w2];
-    for i in (0..n).step_by(8) {
-        let [qv, vv, w2] = fresh(&c);
-        // SAFETY: `i + 8 <= n`.
-        unsafe {
-            let (v0, v1) = (ld(ptr.add(i)), ld(ptr.add(i + 4)));
-            // h = 2: pairs (0, 2), (1, 3) of each 4-element block.
-            let (x, y) = (i64x2_shuffle::<0, 2>(v0, v1), i64x2_shuffle::<1, 3>(v0, v1));
-            let (x, y) = (
-                reduce(i32x4_add(x, y), qv, vv),
-                mont(i32x4_sub(x, y), w2, w2q, qv),
-            );
-            let (v0, v1) = (i64x2_shuffle::<0, 2>(x, y), i64x2_shuffle::<1, 3>(x, y));
-            // h = 1: pairs (0, 1), twiddle 1.
-            let (x, y) = (
-                i32x4_shuffle::<0, 2, 4, 6>(v0, v1),
-                i32x4_shuffle::<1, 3, 5, 7>(v0, v1),
-            );
-            let (x, y) = (
-                reduce(i32x4_add(x, y), qv, vv),
-                reduce(i32x4_sub(x, y), qv, vv),
-            );
-            st(ptr.add(i), i32x4_shuffle::<0, 4, 1, 5>(x, y));
-            st(ptr.add(i + 4), i32x4_shuffle::<2, 6, 3, 7>(x, y));
+        1
+    } else {
+        0
+    };
+    for b in start..blocks {
+        let w_scalar = zeta[base + b];
+        let w = i32x4_splat(w_scalar);
+        let wq = i32x4_splat(p.wq(w_scalar));
+        let bc = [qv, vv, w];
+        let s = b * (2 * h);
+        for j in (0..h).step_by(4) {
+            let [qv, vv, w] = fresh(&bc);
+            // SAFETY: `s + j + h + 4 <= n`.
+            unsafe {
+                let (px, py) = (ptr.add(s + j), ptr.add(s + j + h));
+                let x = ld(px);
+                let x = if RX { reduce(x, qv, vv) } else { x };
+                let t = mont(ld(py), w, wq, qv);
+                st(px, i32x4_add(x, t));
+                st(py, i32x4_sub(x, t));
+            }
         }
     }
 }
 
-pub(crate) fn inverse(a: &mut [i32], p: Prime, iw: &[i32]) {
-    let n = a.len();
-    assert!(n.is_power_of_two() && n >= 8 && n <= iw.len());
-    let (qv, vv, qinv) = consts(p);
-    let ptr = a.as_mut_ptr();
-    let w2 = h2(iw);
-    let w2q = i32x4_mul(w2, qinv);
-    let c = [qv, vv, w2];
-    for i in (0..n).step_by(8) {
-        let [qv, vv, w2] = fresh(&c);
-        // SAFETY: `i + 8 <= n`.
-        unsafe {
-            let (v0, v1) = (ld(ptr.add(i)), ld(ptr.add(i + 4)));
-            // h = 1, twiddle 1, unreduced (`portable::reduces_x`).
-            let (x, y) = (
-                i32x4_shuffle::<0, 2, 4, 6>(v0, v1),
-                i32x4_shuffle::<1, 3, 5, 7>(v0, v1),
-            );
-            let (x, y) = (i32x4_add(x, y), i32x4_sub(x, y));
-            let (v0, v1) = (
-                i32x4_shuffle::<0, 4, 1, 5>(x, y),
-                i32x4_shuffle::<2, 6, 3, 7>(x, y),
-            );
-            // h = 2 reduces x: `n >= 8`, so this is not the last stage.
-            let (x, y) = (i64x2_shuffle::<0, 2>(v0, v1), i64x2_shuffle::<1, 3>(v0, v1));
-            let (x, y) = (reduce(x, qv, vv), mont(y, w2, w2q, qv));
-            let (x, y) = (i32x4_add(x, y), i32x4_sub(x, y));
-            st(ptr.add(i), i64x2_shuffle::<0, 2>(x, y));
-            st(ptr.add(i + 4), i64x2_shuffle::<1, 3>(x, y));
-        }
-    }
-    let mut h = 4;
-    while h < n {
-        match (portable::reduces_x(h), 2 * h == n) {
-            (false, false) => inverse_stage::<false, false>(a, h, p, iw),
-            (true, false) => inverse_stage::<true, false>(a, h, p, iw),
-            (false, true) => inverse_stage::<false, true>(a, h, p, iw),
-            (true, true) => inverse_stage::<true, true>(a, h, p, iw),
-        }
-        h *= 2;
-    }
-}
-
-/// One stage of [`inverse`]: `h` is a multiple of 4, `a.len()` a multiple of `2 h` that
-/// the twiddles serve. `RX` and `LAST` are as in `portable::inverse_stage`.
 #[inline(always)]
-fn inverse_stage<const RX: bool, const LAST: bool>(a: &mut [i32], h: usize, p: Prime, iw: &[i32]) {
+fn forward_last2<const ALL_TWIDDLES: bool, const RX2: bool>(
+    a: &mut [i32],
+    base2: usize,
+    p: Prime,
+    zeta: &[i32],
+) {
     let n = a.len();
-    assert!(h >= 4 && h.is_multiple_of(4) && n.is_multiple_of(2 * h) && n <= iw.len());
+    assert!(n.is_multiple_of(8) && 2 * base2 + n / 2 <= zeta.len());
     let (qv, vv, qinv) = consts(p);
     let c = [qv, vv];
     let ptr = a.as_mut_ptr();
-    let w = iw[h..2 * h].as_ptr();
-    for s in (0..n).step_by(2 * h) {
+    let base1 = 2 * base2;
+    let start_i = if !ALL_TWIDDLES {
+        let [qv, vv] = fresh(&c);
+        // SAFETY: `n >= 8`, `zeta.len() >= 4`.
+        unsafe {
+            let (v0, v1) = (ld(ptr), ld(ptr.add(4)));
+            let (x, y) = (i64x2_shuffle::<0, 2>(v0, v1), i64x2_shuffle::<1, 3>(v0, v1));
+            let x0 = if RX2 { reduce(x, qv, vv) } else { x };
+            let y_red = if RX2 { reduce(y, qv, vv) } else { y };
+            let w2 = i32x4_splat(zeta[1]);
+            let y_mul = mont(y, w2, i32x4_mul(w2, qinv), qv);
+            let t = i64x2_shuffle::<0, 3>(y_red, y_mul);
+            let (x, y) = (i32x4_add(x0, t), i32x4_sub(x0, t));
+            let (v0, v1) = (i64x2_shuffle::<0, 2>(x, y), i64x2_shuffle::<1, 3>(x, y));
+            let (x, y) = (
+                i32x4_shuffle::<0, 2, 4, 6>(v0, v1),
+                i32x4_shuffle::<1, 3, 5, 7>(v0, v1),
+            );
+            let x0 = if !RX2 { reduce(x, qv, vv) } else { x };
+            let y_red = if !RX2 { reduce(y, qv, vv) } else { y };
+            let w1 = ld(zeta.as_ptr());
+            let y_mul = mont(y, w1, i32x4_mul(w1, qinv), qv);
+            let t = i32x4_shuffle::<0, 5, 6, 7>(y_red, y_mul);
+            let (s, d) = (
+                reduce(i32x4_add(x0, t), qv, vv),
+                reduce(i32x4_sub(x0, t), qv, vv),
+            );
+            st(ptr, i32x4_shuffle::<0, 4, 1, 5>(s, d));
+            st(ptr.add(4), i32x4_shuffle::<2, 6, 3, 7>(s, d));
+        }
+        8
+    } else {
+        0
+    };
+    let zptr = zeta.as_ptr();
+    for i in (start_i..n).step_by(8) {
+        let [qv, vv] = fresh(&c);
+        let b2 = base2 + i / 4;
+        let b1 = base1 + i / 2;
+        // SAFETY: `i + 8 <= n`, `b2 + 2 <= zeta.len()`, `b1 + 4 <= zeta.len()`.
+        unsafe {
+            let (v0, v1) = (ld(ptr.add(i)), ld(ptr.add(i + 4)));
+            let (x, y) = (i64x2_shuffle::<0, 2>(v0, v1), i64x2_shuffle::<1, 3>(v0, v1));
+            let w2 = i32x4(zeta[b2], zeta[b2], zeta[b2 + 1], zeta[b2 + 1]);
+            let x0 = if RX2 { reduce(x, qv, vv) } else { x };
+            let t = mont(y, w2, i32x4_mul(w2, qinv), qv);
+            let (x, y) = (i32x4_add(x0, t), i32x4_sub(x0, t));
+            let (v0, v1) = (i64x2_shuffle::<0, 2>(x, y), i64x2_shuffle::<1, 3>(x, y));
+            let (x, y) = (
+                i32x4_shuffle::<0, 2, 4, 6>(v0, v1),
+                i32x4_shuffle::<1, 3, 5, 7>(v0, v1),
+            );
+            let w1 = ld(zptr.add(b1));
+            let x0 = if !RX2 { reduce(x, qv, vv) } else { x };
+            let t = mont(y, w1, i32x4_mul(w1, qinv), qv);
+            let (s, d) = (
+                reduce(i32x4_add(x0, t), qv, vv),
+                reduce(i32x4_sub(x0, t), qv, vv),
+            );
+            st(ptr.add(i), i32x4_shuffle::<0, 4, 1, 5>(s, d));
+            st(ptr.add(i + 4), i32x4_shuffle::<2, 6, 3, 7>(s, d));
+        }
+    }
+}
+
+pub(crate) fn inverse(a: &mut [i32], p: Prime, zeta: &[i32]) {
+    inverse_core::<false>(a, p, zeta);
+}
+
+pub(crate) fn inverse_nega(a: &mut [i32], p: Prime, zeta: &[i32]) {
+    inverse_core::<true>(a, p, zeta);
+}
+
+fn inverse_core<const NEGA: bool>(a: &mut [i32], p: Prime, zeta: &[i32]) {
+    let n = a.len();
+    let need = if NEGA { n } else { n / 2 };
+    assert!(n.is_power_of_two() && n >= 8 && zeta.len() >= need);
+    let chunk_size = n.min(L1_BLOCK);
+    let top_blocks = n / chunk_size;
+    let top_base = if NEGA { top_blocks } else { 0 };
+    for (k, chunk) in a.chunks_exact_mut(chunk_size).enumerate() {
+        let shift1 = (chunk_size / 2).trailing_zeros();
+        let base1 = (top_base + k) << shift1;
+        let base2 = base1 >> 1;
+        if !NEGA && k == 0 {
+            inverse_first2::<false>(chunk, base1, base2, p, zeta);
+        } else {
+            inverse_first2::<true>(chunk, base1, base2, p, zeta);
+        }
+        let mut h = 4usize;
+        let mut shift = shift1 - 2;
+        while h < chunk_size {
+            let cbase = (top_base + k) << shift;
+            if !NEGA && k == 0 {
+                inverse_stage::<false>(chunk, h, cbase, p, zeta);
+            } else {
+                inverse_stage::<true>(chunk, h, cbase, p, zeta);
+            }
+            h *= 2;
+            shift = shift.saturating_sub(1);
+        }
+    }
+    let mut h = chunk_size;
+    let mut blocks = n / (2 * h);
+    while h < n {
+        let base = if NEGA { blocks } else { 0 };
+        inverse_stage::<NEGA>(a, h, base, p, zeta);
+        h *= 2;
+        blocks /= 2;
+    }
+}
+
+#[inline(always)]
+fn inverse_first2<const ALL_TWIDDLES: bool>(
+    a: &mut [i32],
+    base1: usize,
+    base2: usize,
+    p: Prime,
+    zeta: &[i32],
+) {
+    let n = a.len();
+    assert!(n.is_multiple_of(8) && base1 + n / 2 <= zeta.len());
+    let (qv, vv, qinv) = consts(p);
+    let c = [qv, vv];
+    let ptr = a.as_mut_ptr();
+    let start_i = if !ALL_TWIDDLES {
+        let [qv, vv] = fresh(&c);
+        // SAFETY: `n >= 8`, `zeta.len() >= 4`.
+        unsafe {
+            let (v0, v1) = (ld(ptr), ld(ptr.add(4)));
+            let (u, v) = (
+                i32x4_shuffle::<0, 2, 4, 6>(v0, v1),
+                i32x4_shuffle::<1, 3, 5, 7>(v0, v1),
+            );
+            let sum = reduce(i32x4_add(u, v), qv, vv);
+            let dif0 = reduce(i32x4_sub(u, v), qv, vv);
+            let w1 = i32x4(0, zeta[1], zeta[3], zeta[2]);
+            let dif_mul = mont(i32x4_sub(v, u), w1, i32x4_mul(w1, qinv), qv);
+            let dif = i32x4_shuffle::<0, 5, 6, 7>(dif0, dif_mul);
+            let (v0, v1) = (
+                i32x4_shuffle::<0, 4, 1, 5>(sum, dif),
+                i32x4_shuffle::<2, 6, 3, 7>(sum, dif),
+            );
+            let (u, v) = (i64x2_shuffle::<0, 2>(v0, v1), i64x2_shuffle::<1, 3>(v0, v1));
+            let sum = reduce(i32x4_add(u, v), qv, vv);
+            let dif0 = reduce(i32x4_sub(u, v), qv, vv);
+            let w2 = i32x4_splat(zeta[1]);
+            let dif_mul = mont(i32x4_sub(v, u), w2, i32x4_mul(w2, qinv), qv);
+            let dif = i64x2_shuffle::<0, 3>(dif0, dif_mul);
+            st(ptr, i64x2_shuffle::<0, 2>(sum, dif));
+            st(ptr.add(4), i64x2_shuffle::<1, 3>(sum, dif));
+        }
+        8
+    } else {
+        0
+    };
+    let zptr = zeta.as_ptr();
+    for i in (start_i..n).step_by(8) {
+        let [qv, vv] = fresh(&c);
+        let b1 = base1 + i / 2;
+        let b2 = base2 + i / 4;
+        let idx1 = inv_idx(b1 + 3);
+        let idx2 = inv_idx(b2 + 1);
+        // SAFETY: `i + 8 <= n`, `idx1 + 4 <= zeta.len()`, `idx2 + 2 <= zeta.len()`.
+        unsafe {
+            let (v0, v1) = (ld(ptr.add(i)), ld(ptr.add(i + 4)));
+            let (u, v) = (
+                i32x4_shuffle::<0, 2, 4, 6>(v0, v1),
+                i32x4_shuffle::<1, 3, 5, 7>(v0, v1),
+            );
+            let w1_raw = ld(zptr.add(idx1));
+            let w1 = i32x4_shuffle::<3, 2, 1, 0>(w1_raw, w1_raw);
+            let sum = reduce(i32x4_add(u, v), qv, vv);
+            let dif = mont(i32x4_sub(v, u), w1, i32x4_mul(w1, qinv), qv);
+            let (v0, v1) = (
+                i32x4_shuffle::<0, 4, 1, 5>(sum, dif),
+                i32x4_shuffle::<2, 6, 3, 7>(sum, dif),
+            );
+            let (u, v) = (i64x2_shuffle::<0, 2>(v0, v1), i64x2_shuffle::<1, 3>(v0, v1));
+            let w2 = i32x4(zeta[idx2 + 1], zeta[idx2 + 1], zeta[idx2], zeta[idx2]);
+            let sum = reduce(i32x4_add(u, v), qv, vv);
+            let dif = mont(i32x4_sub(v, u), w2, i32x4_mul(w2, qinv), qv);
+            st(ptr.add(i), i64x2_shuffle::<0, 2>(sum, dif));
+            st(ptr.add(i + 4), i64x2_shuffle::<1, 3>(sum, dif));
+        }
+    }
+}
+
+#[inline(always)]
+fn inverse_stage<const ALL_TWIDDLES: bool>(
+    a: &mut [i32],
+    h: usize,
+    base: usize,
+    p: Prime,
+    zeta: &[i32],
+) {
+    let n = a.len();
+    let blocks = n / (2 * h);
+    assert!(
+        h >= 4 && h.is_multiple_of(4) && n.is_multiple_of(2 * h) && base + blocks <= zeta.len()
+    );
+    let (qv, vv, _) = consts(p);
+    let c = [qv, vv];
+    let ptr = a.as_mut_ptr();
+    let start = if !ALL_TWIDDLES {
         for j in (0..h).step_by(4) {
-            let [qv, vv] = fresh(&c);
-            // SAFETY: `n` is a multiple of `2 h` and `h` of 4, so `s + 2 h <= n` and
-            // `j + 4 <= h`: `s + j + h + 4 <= n`, and `j + 4 <= h` twiddles.
+            let [_, vv] = fresh(&c);
+            // SAFETY: `j + h + 4 <= 2 * h <= n`.
+            unsafe {
+                let (px, py) = (ptr.add(j), ptr.add(j + h));
+                let (u, v) = (ld(px), ld(py));
+                st(px, reduce(i32x4_add(u, v), qv, vv));
+                st(py, reduce(i32x4_sub(u, v), qv, vv));
+            }
+        }
+        1
+    } else {
+        0
+    };
+    for b in start..blocks {
+        let w_scalar = zeta[inv_idx(base + b)];
+        let w = i32x4_splat(w_scalar);
+        let wq = i32x4_splat(p.wq(w_scalar));
+        let bc = [qv, vv, w];
+        let s = b * (2 * h);
+        for j in (0..h).step_by(4) {
+            let [qv, vv, w] = fresh(&bc);
+            // SAFETY: `s + j + h + 4 <= n`.
             unsafe {
                 let (px, py) = (ptr.add(s + j), ptr.add(s + j + h));
-                let w = ld(w.add(j));
-                let wq = i32x4_mul(w, qinv);
-                let x = ld(px);
-                let x = if RX { reduce(x, qv, vv) } else { x };
-                let y = mont(ld(py), w, wq, qv);
-                let (sum, dif) = (i32x4_add(x, y), i32x4_sub(x, y));
-                if LAST {
-                    st(px, reduce(sum, qv, vv));
-                    st(py, reduce(dif, qv, vv));
-                } else {
-                    st(px, sum);
-                    st(py, dif);
-                }
+                let (u, v) = (ld(px), ld(py));
+                st(px, reduce(i32x4_add(u, v), qv, vv));
+                st(py, mont(i32x4_sub(v, u), w, wq, qv));
             }
         }
     }
@@ -336,31 +564,6 @@ pub(super) fn garner_two(r1: &mut [i32], r2: &mut [i32]) {
     }
 }
 
-pub(crate) fn load_twist(dst: &mut [i32], limbs: &[u64], p: Prime, w: &[i32]) {
-    let m = 2 * limbs.len();
-    assert!(dst.len() >= m && w.len() >= m);
-    let full = m / 4 * 4;
-    let (qv, _, qinv) = consts(p);
-    let (r32, c) = (i32x4_splat(p.r32), [qv]);
-    let src = limbs.as_ptr().cast::<u32>();
-    for i in (0..full).step_by(4) {
-        let [qv] = fresh(&c);
-        // SAFETY: `i + 4 <= full <= m`, within the halves of `limbs`, `dst`, `w`.
-        unsafe {
-            let w = ld(w.as_ptr().add(i));
-            let wq = i32x4_mul(w, qinv);
-            let x = lift(ld(src.add(i)), r32);
-            st(dst.as_mut_ptr().add(i), mont(x, w, wq, qv));
-        }
-    }
-    if full < m {
-        let mut tail = [0; 2];
-        portable::load_twist(&mut tail, &limbs[limbs.len() - 1..], p, &w[full..]);
-        dst[full..m].copy_from_slice(&tail);
-    }
-    dst[m..].fill(0);
-}
-
 pub(crate) fn load_add(dst: &mut [i32], limbs: &[u64], p: Prime, sub: bool) {
     let m = 2 * limbs.len();
     assert!(dst.len() >= m);
@@ -382,23 +585,6 @@ pub(crate) fn load_add(dst: &mut [i32], limbs: &[u64], p: Prime, sub: bool) {
     }
     if full < m {
         portable::load_add(&mut dst[full..m], &limbs[limbs.len() - 1..], p, sub);
-    }
-}
-
-pub(crate) fn twist(a: &mut [i32], w: &[i32], p: Prime) {
-    let n = a.len();
-    assert!(n.is_multiple_of(4) && w.len() >= n);
-    let (qv, _, qinv) = consts(p);
-    let c = [qv];
-    for i in (0..n).step_by(4) {
-        let [qv] = fresh(&c);
-        // SAFETY: `i + 4 <= n`, within `a` and `w`.
-        unsafe {
-            let w = ld(w.as_ptr().add(i));
-            let wq = i32x4_mul(w, qinv);
-            let x = a.as_mut_ptr().add(i);
-            st(x, mont(ld(x), w, wq, qv));
-        }
     }
 }
 
@@ -445,22 +631,18 @@ pub(crate) fn halves(lo: &mut [i32], hi: &mut [i32], p: Prime) {
     }
 }
 
-pub(crate) fn pair(r: &mut [i32], m: usize, iw: &[i32], p: Prime) {
+pub(crate) fn pair(r: &mut [i32], m: usize, p: Prime) {
     let n = r.len() - m;
     assert!(n < m && n.is_multiple_of(4) && m.is_multiple_of(n));
-    assert!(iw.len() >= m);
-    let (qv, vv, qinv) = consts(p);
-    let c = [qv, vv];
-    let (r, w) = (r.as_mut_ptr(), iw.as_ptr());
+    let (qv, vv, _) = consts(p);
+    let c = [vv];
+    let r = r.as_mut_ptr();
     for b in (n..m).step_by(n) {
         for i in (0..n).step_by(4) {
-            let [qv, vv] = fresh(&c);
-            // SAFETY: `b + i + 4 <= m` and `m + i + 4 <= m + n`, within `r`, `iw`.
+            let [vv] = fresh(&c);
+            // SAFETY: `b + i + 4 <= m` and `m + i + 4 <= m + n`, within `r`.
             unsafe {
-                let px = r.add(b + i);
-                let w = ld(w.add(b + i));
-                let x = mont(ld(px), w, i32x4_mul(w, qinv), qv);
-                st(px, x);
+                let x = ld(r.add(b + i));
                 let ps = r.add(m + i);
                 st(ps, reduce(i32x4_sub(ld(ps), x), qv, vv));
             }
@@ -471,11 +653,10 @@ pub(crate) fn pair(r: &mut [i32], m: usize, iw: &[i32], p: Prime) {
     let c = [qv, h];
     for i in (0..n).step_by(4) {
         let [qv, h] = fresh(&c);
-        // SAFETY: `i + 4 <= n` and `m + i + 4 <= m + n`, within `r`, `iw`.
+        // SAFETY: `i + 4 <= n` and `m + i + 4 <= m + n`, within `r`.
         unsafe {
             let (plo, phi) = (r.add(i), r.add(m + i));
-            let w = ld(w.add(i));
-            let x = mont(ld(plo), w, i32x4_mul(w, qinv), qv);
+            let x = ld(plo);
             let s = ld(phi);
             st(plo, mont(i32x4_add(s, x), h, hq, qv));
             st(phi, mont(i32x4_sub(s, x), h, hq, qv));
@@ -488,13 +669,13 @@ impl Kernels {
         Kernels {
             load,
             forward,
+            forward_nega,
             inverse,
+            inverse_nega,
             pointwise,
             square,
             garner,
-            load_twist,
             load_add,
-            twist,
             fold_sub,
             halves,
             pair,

@@ -21,10 +21,8 @@
 <faster_base58::ntt::Ntt as faster_base58::dc::Multiplier>::wrap_len
 <faster_base58::ntt::radix::Arithmetic>::multiply_add
 <faster_base58::ntt::tables::Tables>::new
-<faster_base58::ntt::tables::Twiddles>::inverse
 <faster_base58::ntt::tables::Twiddles>::new
 core::ptr::drop_glue::<[faster_base58::ntt::tables::Twiddles; 2]>
-core::ptr::drop_glue::<core::array::Guard<faster_base58::ntt::tables::Twiddles>>
 core::ptr::drop_glue::<faster_base58::ntt::Ntt>
 faster_base58::common::invalid
 faster_base58::dc::powers::<faster_base58::ntt::Ntt>
@@ -76,69 +74,70 @@ faster_base58::matrix::entry::decode_parts
 [x86_64]
 # CPU detection reads XCR0 once, outside any `xsave` function.
 core::core_arch::x86::xsave::_xgetbv
+core::ptr::drop_glue::<core::array::Guard<faster_base58::ntt::tables::Twiddles>>
 # NTT kernel tables: entries are called through pointers. The closures adapt the
 # `unsafe` target-feature functions to the tables' safe pointers. The portable
 # kernels are the table for CPUs without AVX2.
 <faster_base58::ntt::avx512::kernels::{closure#0} as core::ops::function::FnOnce<(&mut [i32], faster_base58::ntt::tables::Prime, &[i32])>>::call_once
 <faster_base58::ntt::avx512::kernels::{closure#1} as core::ops::function::FnOnce<(&mut [i32], faster_base58::ntt::tables::Prime, &[i32])>>::call_once
-<faster_base58::ntt::avx512::kernels::{closure#2} as core::ops::function::FnOnce<(&mut [i32], &[i32], faster_base58::ntt::tables::Prime)>>::call_once
-<faster_base58::ntt::avx512::kernels::{closure#3} as core::ops::function::FnOnce<(&mut [i32], faster_base58::ntt::tables::Prime)>>::call_once
+<faster_base58::ntt::avx512::kernels::{closure#2} as core::ops::function::FnOnce<(&mut [i32], faster_base58::ntt::tables::Prime, &[i32])>>::call_once
+<faster_base58::ntt::avx512::kernels::{closure#3} as core::ops::function::FnOnce<(&mut [i32], faster_base58::ntt::tables::Prime, &[i32])>>::call_once
+<faster_base58::ntt::avx512::kernels::{closure#4} as core::ops::function::FnOnce<(&mut [i32], &[i32], faster_base58::ntt::tables::Prime)>>::call_once
+<faster_base58::ntt::avx512::kernels::{closure#5} as core::ops::function::FnOnce<(&mut [i32], faster_base58::ntt::tables::Prime)>>::call_once
 faster_base58::ntt::avx512::z::forward
+faster_base58::ntt::avx512::z::forward_nega
 faster_base58::ntt::avx512::z::inverse
+faster_base58::ntt::avx512::z::inverse_nega
 faster_base58::ntt::avx512::z::pointwise
 faster_base58::ntt::avx512::z::square
 <faster_base58::ntt::x86::avx512_with::{closure#0} as core::ops::function::FnOnce<(&mut [i32], &[u64], faster_base58::ntt::tables::Prime)>>::call_once
 <faster_base58::ntt::x86::avx512_with::{closure#1} as core::ops::function::FnOnce<([&mut [i32]; 3],)>>::call_once
-<faster_base58::ntt::x86::avx512_with::{closure#2} as core::ops::function::FnOnce<(&mut [i32], &[u64], faster_base58::ntt::tables::Prime, &[i32])>>::call_once
-<faster_base58::ntt::x86::avx512_with::{closure#3} as core::ops::function::FnOnce<(&mut [i32], &[u64], faster_base58::ntt::tables::Prime, bool)>>::call_once
-<faster_base58::ntt::x86::avx512_with::{closure#4} as core::ops::function::FnOnce<(&mut [i32], &[i32], faster_base58::ntt::tables::Prime)>>::call_once
-<faster_base58::ntt::x86::avx512_with::{closure#5} as core::ops::function::FnOnce<(&mut [i32], &[i32], usize, bool, faster_base58::ntt::tables::Prime)>>::call_once
-<faster_base58::ntt::x86::avx512_with::{closure#6} as core::ops::function::FnOnce<(&mut [i32], &mut [i32], faster_base58::ntt::tables::Prime)>>::call_once
-<faster_base58::ntt::x86::avx512_with::{closure#7} as core::ops::function::FnOnce<(&mut [i32], usize, &[i32], faster_base58::ntt::tables::Prime)>>::call_once
+<faster_base58::ntt::x86::avx512_with::{closure#2} as core::ops::function::FnOnce<(&mut [i32], &[u64], faster_base58::ntt::tables::Prime, bool)>>::call_once
+<faster_base58::ntt::x86::avx512_with::{closure#3} as core::ops::function::FnOnce<(&mut [i32], &[i32], usize, bool, faster_base58::ntt::tables::Prime)>>::call_once
+<faster_base58::ntt::x86::avx512_with::{closure#4} as core::ops::function::FnOnce<(&mut [i32], &mut [i32], faster_base58::ntt::tables::Prime)>>::call_once
+<faster_base58::ntt::x86::avx512_with::{closure#5} as core::ops::function::FnOnce<(&mut [i32], usize, faster_base58::ntt::tables::Prime)>>::call_once
 faster_base58::ntt::x86::avx512_with::tf_fold_sub
 faster_base58::ntt::x86::avx512_with::tf_garner
 faster_base58::ntt::x86::avx512_with::tf_halves
 faster_base58::ntt::x86::avx512_with::tf_load
 faster_base58::ntt::x86::avx512_with::tf_load_add
-faster_base58::ntt::x86::avx512_with::tf_load_twist
 faster_base58::ntt::x86::avx512_with::tf_pair
-faster_base58::ntt::x86::avx512_with::tf_twist
 <faster_base58::ntt::x86::kernels::{closure#0} as core::ops::function::FnOnce<(&mut [i32], &[u64], faster_base58::ntt::tables::Prime)>>::call_once
 <faster_base58::ntt::x86::kernels::{closure#1} as core::ops::function::FnOnce<(&mut [i32], faster_base58::ntt::tables::Prime, &[i32])>>::call_once
 <faster_base58::ntt::x86::kernels::{closure#2} as core::ops::function::FnOnce<(&mut [i32], faster_base58::ntt::tables::Prime, &[i32])>>::call_once
-<faster_base58::ntt::x86::kernels::{closure#3} as core::ops::function::FnOnce<(&mut [i32], &[i32], faster_base58::ntt::tables::Prime)>>::call_once
-<faster_base58::ntt::x86::kernels::{closure#4} as core::ops::function::FnOnce<(&mut [i32], faster_base58::ntt::tables::Prime)>>::call_once
-<faster_base58::ntt::x86::kernels::{closure#5} as core::ops::function::FnOnce<([&mut [i32]; 3],)>>::call_once
-<faster_base58::ntt::x86::kernels::{closure#6} as core::ops::function::FnOnce<(&mut [i32], &[u64], faster_base58::ntt::tables::Prime, &[i32])>>::call_once
-<faster_base58::ntt::x86::kernels::{closure#7} as core::ops::function::FnOnce<(&mut [i32], &[u64], faster_base58::ntt::tables::Prime, bool)>>::call_once
-<faster_base58::ntt::x86::kernels::{closure#8} as core::ops::function::FnOnce<(&mut [i32], &[i32], faster_base58::ntt::tables::Prime)>>::call_once
+<faster_base58::ntt::x86::kernels::{closure#3} as core::ops::function::FnOnce<(&mut [i32], faster_base58::ntt::tables::Prime, &[i32])>>::call_once
+<faster_base58::ntt::x86::kernels::{closure#4} as core::ops::function::FnOnce<(&mut [i32], faster_base58::ntt::tables::Prime, &[i32])>>::call_once
+<faster_base58::ntt::x86::kernels::{closure#5} as core::ops::function::FnOnce<(&mut [i32], &[i32], faster_base58::ntt::tables::Prime)>>::call_once
+<faster_base58::ntt::x86::kernels::{closure#6} as core::ops::function::FnOnce<(&mut [i32], faster_base58::ntt::tables::Prime)>>::call_once
+<faster_base58::ntt::x86::kernels::{closure#7} as core::ops::function::FnOnce<([&mut [i32]; 3],)>>::call_once
+<faster_base58::ntt::x86::kernels::{closure#8} as core::ops::function::FnOnce<(&mut [i32], &[u64], faster_base58::ntt::tables::Prime, bool)>>::call_once
 <faster_base58::ntt::x86::kernels::{closure#9} as core::ops::function::FnOnce<(&mut [i32], &[i32], usize, bool, faster_base58::ntt::tables::Prime)>>::call_once
 <faster_base58::ntt::x86::kernels::{closure#10} as core::ops::function::FnOnce<(&mut [i32], &mut [i32], faster_base58::ntt::tables::Prime)>>::call_once
-<faster_base58::ntt::x86::kernels::{closure#11} as core::ops::function::FnOnce<(&mut [i32], usize, &[i32], faster_base58::ntt::tables::Prime)>>::call_once
+<faster_base58::ntt::x86::kernels::{closure#11} as core::ops::function::FnOnce<(&mut [i32], usize, faster_base58::ntt::tables::Prime)>>::call_once
 faster_base58::ntt::x86::kernels::tf_fold_sub
 faster_base58::ntt::x86::kernels::tf_forward
+faster_base58::ntt::x86::kernels::tf_forward_nega
 faster_base58::ntt::x86::kernels::tf_garner
 faster_base58::ntt::x86::kernels::tf_halves
 faster_base58::ntt::x86::kernels::tf_inverse
+faster_base58::ntt::x86::kernels::tf_inverse_nega
 faster_base58::ntt::x86::kernels::tf_load
 faster_base58::ntt::x86::kernels::tf_load_add
-faster_base58::ntt::x86::kernels::tf_load_twist
 faster_base58::ntt::x86::kernels::tf_pair
 faster_base58::ntt::x86::kernels::tf_pointwise
 faster_base58::ntt::x86::kernels::tf_square
-faster_base58::ntt::x86::kernels::tf_twist
 faster_base58::ntt::portable::kernels::fold_sub
 faster_base58::ntt::portable::kernels::forward
+faster_base58::ntt::portable::kernels::forward_nega
 faster_base58::ntt::portable::kernels::garner
 faster_base58::ntt::portable::kernels::halves
 faster_base58::ntt::portable::kernels::inverse
+faster_base58::ntt::portable::kernels::inverse_nega
 faster_base58::ntt::portable::kernels::load
 faster_base58::ntt::portable::kernels::pair
 faster_base58::ntt::portable::kernels::pointwise
 faster_base58::ntt::portable::kernels::square
-faster_base58::ntt::portable::kernels::twist
 faster_base58::ntt::portable::load_add
-faster_base58::ntt::portable::load_twist
 # The radix encoder's two-prime Garner step: a target-feature entry point.
 faster_base58::ntt::avx512::z::garner_two
 # IFMA products: the entry point and the kernel widths it selects by pointer.
@@ -157,7 +156,6 @@ faster_base58::encode::matrix::x86::encode_64_vbmi
 faster_base58::encode::matrix::x86::carry_cold
 
 [x86_64 !cache]
-faster_base58::mul::fold_wrapped
 # Karatsuba decoding, which NEON builds do not reach.
 faster_base58::common::values
 faster_base58::dc::dc::<faster_base58::dc::horner::HornerLeaf, faster_base58::dc::Karatsuba>
@@ -201,16 +199,16 @@ faster_base58::mul::fold_wrapped
 # the aarch64 baseline, so out-of-line copies keep their vector instructions.
 faster_base58::ntt::neon::fold_sub
 faster_base58::ntt::neon::forward
+faster_base58::ntt::neon::forward_nega
 faster_base58::ntt::neon::garner
 faster_base58::ntt::neon::halves
 faster_base58::ntt::neon::inverse
+faster_base58::ntt::neon::inverse_nega
 faster_base58::ntt::neon::load
 faster_base58::ntt::neon::load_add
-faster_base58::ntt::neon::load_twist
 faster_base58::ntt::neon::pair
 faster_base58::ntt::neon::pointwise
 faster_base58::ntt::neon::square
-faster_base58::ntt::neon::twist
 faster_base58::encode::matrix::neon::carry_cold
 
 [aarch64 cache]

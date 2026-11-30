@@ -122,14 +122,25 @@ general decoder is faster on M5.
 
 [NTT multiplication](src/ntt/mod.rs) uses two 32-bit coefficients per limb,
 three primes below `2^30`, Montgomery products and exact CRT reconstruction.
-Forward/inverse orderings avoid a separate bit-reversal pass. Kernels pass values
-in `(-q, q)`. The forward transform reduces every butterfly sum. Inside the inverse,
-values stay below `2 q`: every other stage reduces only its `x` input, and only the
-last stage reduces its outputs ([`reduces_x`](src/ntt/portable.rs)). Garner's CRT
-step normalizes only the first residue. Squares and
-prepared radix powers save transforms; cyclic/negacyclic pieces reduce padding.
-Wrapped products shorten some reciprocal work. The `2^23`-point transform cap
-supports the coefficient bounds; larger products split. It is not an input limit.
+Forward transforms use Cooley-Tukey (CT, natural order to bit-reversed order)
+and inverse transforms use Gentleman-Sande (GS, bit-reversed order to natural
+order), avoiding a separate bit-reversal pass. Kernels pass values in `(-q, q)`.
+Inside forward CT, values stay below `2 q`: every other stage reduces `x` before
+each butterfly (and `y` in the `w = 1` block), and only the last stage (`h = 1`)
+reduces its outputs ([`reduces_x`](src/ntt/portable.rs)). Inverse GS reduces
+every butterfly sum and uses Montgomery products for multiplied differences,
+keeping all values in `(-q, q)`. Both directions use L1 cache blocking
+([`L1_BLOCK`](src/ntt/portable.rs) = `4096` `i32` elements, 16 KiB): forward CT
+runs outer stages breadth-first across the array until sub-blocks fit in
+`L1_BLOCK`, then finishes each chunk depth-first; inverse GS runs inner stages
+depth-first per chunk before the outer breadth-first stages. Garner's CRT step
+normalizes only the first residue. Squares and prepared radix powers save
+transforms; cyclic/negacyclic pieces reduce padding. Negacyclic transforms
+(`forward_nega` and `inverse_nega`) evaluate odd frequencies directly from
+`zeta[1..n]` (extending cyclic's `zeta[..n/2]` through `zeta[n/2..n]` in a
+`2n`-point table) without separate twist or untwist passes. Wrapped products
+shorten some reciprocal work. The `2^23`-point transform cap supports the
+coefficient bounds; larger products split. It is not an input limit.
 
 ## Automatic selection
 
@@ -275,23 +286,28 @@ This never increases the arena payload, including small inputs with no spectra.
 | Retained with `cache` | Heap payload capacities | Static headers, 64-bit layout |
 | --- | ---: | ---: |
 | All five encoder + four decoder Matrix classes | 18,617,760 bytes | 504 bytes |
-| Production NTT logs 5–18 | 9,436,416 bytes | 1672 bytes |
-| Combined maximum after using every production class | **28,054,176 bytes (26.8 MiB)** | **2176 bytes** |
+| Production NTT logs 5–18 | 3,145,536 bytes | 1216 bytes |
+| Combined maximum after using every production class | **21,763,296 bytes (20.8 MiB)** | **1720 bytes** |
 
 These stores are absent by default. Initialized classes remain for the process
 lifetime, and history affects reuse. The largest Matrix tables retain 11,510,016
-encoder / 2,437,248 decoder bytes. NTT log `l` needs
-`12 * (2^l + min(2^l, 2^16))` twiddle bytes. Forward roots and a bounded inverse
-prefix share one allocation per prime. Larger inverse transforms generate the remaining stages in
-the product temporary after pointwise multiplication has consumed it; negacyclic
-untwisting reuses that same temporary. Their Montgomery companions are derived
-with a wrapping 32-bit multiply when loaded, including SIMD loads.
-Logs above 18 remain owned even with `cache`. The internal cache helper also
-accepts logs 1–4; filling those would raise its NTT bound to 9,437,136 bytes.
+encoder / 2,437,248 decoder bytes. NTT log `l` needs `6 * 2^l` twiddle bytes:
+one half-length `zeta` table of `2^(l - 1)` balanced Montgomery `i32` roots per
+prime across all three primes (`n/2` entries for an `n`-point transform). Roots
+are stored in bit-reversed order so every smaller table is an exact prefix of a
+larger one. Inverse transforms reuse the same `zeta` table without a separate
+inverse table or scratch generation: on each dyadic interval `[m, 2m)`,
+`zeta[m + j]^-1 = -zeta[2m - 1 - j]`, and the GS butterfly absorbs the negation
+in `(v - u) * zeta[inv_idx(b)]`. Negacyclic transforms of length `n` read
+`zeta[1..n]` (including `zeta[n/2..n]` at the final stage) from a `2n`-point
+table, with no separate twist or untwist pass. Montgomery companions are derived
+with a wrapping 32-bit multiply when loaded, including SIMD loads. Logs above 18
+remain owned even with `cache`. The internal cache helper also accepts logs 1–4;
+filling those would raise its NTT bound to 3,145,716 bytes.
 
 Retained capacities exclude allocator overhead, construction scratch, prepared
 powers, stack and concurrent conversions. The division-tree route can require
-24.75 MiB of owned twiddles for a 4 MiB significant encode. The selected AArch64,
+12 MiB of owned twiddles for a 4 MiB significant encode. The selected AArch64,
 x86 and Wasm radix route uses two prime tables instead of three, pools its digit and
 prepared-spectrum scratch, and retains nothing under either cache policy. The
 [performance guide](docs/performance.md#cache-and-memory) explains how to measure
@@ -299,7 +315,7 @@ requested-layout peaks separately from timing and gives measured internal heap
 by payload size, including first-call setup and retained tables. Caller input and
 output storage are separate costs.
 
-Precomputing every general cache table would embed roughly 26.8 MiB before dead
+Precomputing every general cache table would embed roughly 20.8 MiB before dead
 stripping, including classes a process may never use. That is unsuitable as the
 default for small/Wasm consumers. The small fixed tables are already compile-time.
 

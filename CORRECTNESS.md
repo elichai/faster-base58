@@ -290,7 +290,7 @@ loops have explicit bounds. Required harnesses use 60/180/360-second budgets.
 | Parsing | All 256 lookup entries; validity through four bytes, zero split through eight, partial chunks through nine; full ten-byte numeric value and invalid rejection by verified composition |
 | Limb arithmetic | Full-width two-limb carry/borrow; one-limb multiplication; single radix updates; three limbs folded into one modulo `2^64 - 1` |
 | Barrett estimate and reciprocal lower bound | Scalar production multiplication/extraction gives a positive estimate for every nonzero one-limb high dividend and every two-limb reciprocal at least `β = 2^64` (`qn = 1`). Actual `reciprocal` returns at least `β` for every normalized one-limb divisor. These are separate obligations, not a proof of general divisor construction or division. |
-| NTT scalar operations | Reduction for every `i32`, normalization in `(-q,q)`, loading for every `u32`, all three primes; plan bounds and scale at every power-of-two length 1 through `2^23`; both inverse butterfly kinds for every input in their ranges and every balanced twiddle (outputs below `1.25 q` and `1.9 q`) |
+| NTT scalar operations | Reduction for every `i32`, normalization in `(-q,q)`, loading for every `u32`, all three primes; plan bounds and scale at every power-of-two length 1 through `2^23`; both forward butterfly kinds for every input in their ranges and every balanced twiddle (outputs below `1.25 q` and `1.9 q`) |
 | Matrix / IFMA models | Two-column carries; eight-column radix-52 carry; 13 limbs ↔ 16 radix-52 digits through a scalar vector model |
 | Capacity | Actual encoded-bound safety, coverage of input count, endpoint saturation and full adjacent monotonicity; owned decoded-bound arithmetic and safe prefix addition for every 64-bit `usize` |
 | Paired update safety | Full-width stored limb and nonzero top, two spare limb slots, both digits below `58^10`: interleaved and sequential updates succeed; numeric equality remains open. The harnesses use one or two limbs, so the four-limb loop body is covered only by tests (lengths 0–9 against sequential passes) |
@@ -300,7 +300,7 @@ and split/Horner contracts are separately proved. Adjacent capacity monotonicity
 uses separately proved affine, clamp and actual-function product contracts.
 The logarithmic argument connecting either capacity bound to actual conversion
 length remains outside Kani's scope. Scalar models do not prove emitted SIMD,
-arbitrary-length conversions or concurrent-cache correctness. The inverse stage
+arbitrary-length conversions or concurrent-cache correctness. The forward stage
 schedule that chains the proved butterflies is checked by tests and by debug
 assertions in the portable kernel, not by Kani.
 
