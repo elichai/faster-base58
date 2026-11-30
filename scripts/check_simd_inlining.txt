@@ -12,17 +12,16 @@
 # list in the same commit.
 
 [all]
-<alloc::raw_vec::RawVec<faster_base58::ntt::radix::Power>>::grow_one
+<alloc::raw_vec::RawVec<faster_base58::encode::dc::Divisor>>::grow_one
 <faster_base58::ntt::Ntt as faster_base58::dc::Multiplier>::mul
 <faster_base58::ntt::Ntt as faster_base58::dc::Multiplier>::mul_power
 <faster_base58::ntt::Ntt as faster_base58::dc::Multiplier>::prepare
 <faster_base58::ntt::Ntt as faster_base58::dc::Multiplier>::prepare_power
 <faster_base58::ntt::Ntt as faster_base58::dc::Multiplier>::scratch_len
 <faster_base58::ntt::Ntt as faster_base58::dc::Multiplier>::wrap_len
+<faster_base58::ntt::Plan>::width
 <faster_base58::ntt::radix::Arithmetic>::multiply_add
 <faster_base58::ntt::tables::Tables>::new
-<faster_base58::ntt::tables::Twiddles>::new
-core::ptr::drop_glue::<[faster_base58::ntt::tables::Twiddles; 2]>
 core::ptr::drop_glue::<faster_base58::ntt::Ntt>
 faster_base58::common::invalid
 faster_base58::dc::powers::<faster_base58::ntt::Ntt>
@@ -32,13 +31,14 @@ faster_base58::encode::dc::recip_scratch_len::<faster_base58::ntt::Ntt>
 faster_base58::encode::dc::reciprocal::<faster_base58::ntt::Ntt>
 faster_base58::mul::mul_with
 faster_base58::ntt::crt
-faster_base58::ntt::crt::carry_out
 faster_base58::ntt::decode
 faster_base58::ntt::encode
 faster_base58::ntt::mul_with
 faster_base58::ntt::pieces::{closure#1}
 faster_base58::ntt::pieces::{closure#1}::{closure#0}
 faster_base58::ntt::radix::convert
+faster_base58::ntt::radix::fold_cyclic
+faster_base58::ntt::radix::fold_nega
 faster_base58::ntt::radix::leaf_into
 faster_base58::ntt::transform
 
@@ -56,8 +56,7 @@ faster_base58::encode::dc::node::<faster_base58::encode::dc::horner::HornerLeaf,
 <<std::sync::once::Once>::call_once_force<<std::sync::once_lock::OnceLock<faster_base58::matrix::table::Table>>::initialize<<std::sync::once_lock::OnceLock<faster_base58::matrix::table::Table>>::get_or_init<faster_base58::matrix::table::cached::get::{closure#1}::{closure#0}>::{closure#0}, !>::{closure#0}>::{closure#0} as core::ops::function::FnOnce<(&std::sync::once::OnceState,)>>::call_once::{shim:vtable#0}
 <<std::sync::once::Once>::call_once_force<<std::sync::once_lock::OnceLock<faster_base58::ntt::tables::Tables>>::initialize<<std::sync::once_lock::OnceLock<faster_base58::ntt::tables::Tables>>::get_or_init<<faster_base58::ntt::tables::Tables>::cached::{closure#0}::{closure#0}>::{closure#0}, !>::{closure#0}>::{closure#0} as core::ops::function::FnOnce<(&std::sync::once::OnceState,)>>::call_once::{shim:vtable#0}
 <alloc::raw_vec::RawVec<faster_base58::matrix::table::Panel>>::grow_one
-<faster_base58::encode::matrix::table::Table>::new
-<faster_base58::matrix::table::Table>::new
+core::ptr::drop_glue::<faster_base58::ntt::tables::Tables>
 <std::sync::once::Once>::call_once_force::<<std::sync::once_lock::OnceLock<faster_base58::encode::matrix::table::Table>>::initialize<<std::sync::once_lock::OnceLock<faster_base58::encode::matrix::table::Table>>::get_or_init<faster_base58::encode::matrix::table::cached::get::{closure#1}::{closure#0}>::{closure#0}, !>::{closure#0}>::{closure#0}
 <std::sync::once::Once>::call_once_force::<<std::sync::once_lock::OnceLock<faster_base58::matrix::table::Table>>::initialize<<std::sync::once_lock::OnceLock<faster_base58::matrix::table::Table>>::get_or_init<faster_base58::matrix::table::cached::get::{closure#1}::{closure#0}>::{closure#0}, !>::{closure#0}>::{closure#0}
 <std::sync::once::Once>::call_once_force::<<std::sync::once_lock::OnceLock<faster_base58::ntt::tables::Tables>>::initialize<<std::sync::once_lock::OnceLock<faster_base58::ntt::tables::Tables>>::get_or_init<<faster_base58::ntt::tables::Tables>::cached::{closure#0}::{closure#0}>::{closure#0}, !>::{closure#0}>::{closure#0}
@@ -74,7 +73,7 @@ faster_base58::matrix::entry::decode_parts
 [x86_64]
 # CPU detection reads XCR0 once, outside any `xsave` function.
 core::core_arch::x86::xsave::_xgetbv
-core::ptr::drop_glue::<core::array::Guard<faster_base58::ntt::tables::Twiddles>>
+faster_base58::ntt::crt::carry_out
 # NTT kernel tables: entries are called through pointers. The closures adapt the
 # `unsafe` target-feature functions to the tables' safe pointers. The portable
 # kernels are the table for CPUs without AVX2.
@@ -138,8 +137,6 @@ faster_base58::ntt::portable::kernels::pair
 faster_base58::ntt::portable::kernels::pointwise
 faster_base58::ntt::portable::kernels::square
 faster_base58::ntt::portable::load_add
-# The radix encoder's two-prime Garner step: a target-feature entry point.
-faster_base58::ntt::avx512::z::garner_two
 # IFMA products: the entry point and the kernel widths it selects by pointer.
 faster_base58::mul_ifma::avx512::mul_tf
 faster_base58::mul_ifma::avx512::kernel_tf::<1>
@@ -181,6 +178,8 @@ faster_base58::mul_ifma::avx512::kernel_tf::<11>
 faster_base58::mul_ifma::avx512::kernel_tf::<12>
 
 [x86_64 cache]
+<faster_base58::encode::matrix::table::Table>::new
+<faster_base58::matrix::table::Table>::new
 faster_base58::dc::dc::<faster_base58::dc::horner::HornerLeaf, faster_base58::ntt::Ntt>
 faster_base58::dc::decode_value::<faster_base58::dc::horner::HornerLeaf, faster_base58::ntt::Ntt>
 faster_base58::dc::mul_add_chunks
@@ -211,8 +210,12 @@ faster_base58::ntt::neon::pointwise
 faster_base58::ntt::neon::square
 faster_base58::encode::matrix::neon::carry_cold
 
+[aarch64 !cache]
+<[&[i32]; 3]>::try_map::<core::ops::try_trait::NeverShortCircuit<&[[i32; 2]]>, <core::ops::try_trait::NeverShortCircuit<&[[i32; 2]]>>::wrap_mut_1<&[i32], faster_base58::ntt::crt::carry_out::{closure#1}>::{closure#0}>
+
 [aarch64 cache]
 faster_base58::dc::dc::<faster_base58::dc::matrix_leaf::MatrixLeaf, faster_base58::ntt::Ntt>
 faster_base58::dc::decode_value::<faster_base58::dc::matrix_leaf::MatrixLeaf, faster_base58::ntt::Ntt>
 faster_base58::matrix::convert
 faster_base58::matrix::leaf
+faster_base58::ntt::crt::carry_out

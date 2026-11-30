@@ -63,36 +63,36 @@ serve different comparisons and need not be ordered to make every band nonempty.
 
 On little-endian AArch64 with NEON, on x86-64 with AVX2 or AVX-512F and on Wasm, large
 encoding can instead use a
-[multiplication tree in base `58^3`](src/ntt/radix.rs). It splits at byte
+[multiplication tree in base `58^5`](src/ntt/radix.rs). It splits at byte
 boundaries and combines `hi * 256^k + lo`, avoiding reciprocals and division at
-each node. Two NTT primes recover the digit products; vectorized reconstruction
-and one carry pass also add `lo`. Powers and prepared transforms remain local to
-the conversion. Owned twiddles cover only those two primes; eligible conversions
-borrow the existing shared three-prime tables. Recursive calls reuse one digit
-workspace, holding the high child in scratch and the low child in the output
-until the carry pass consumes it. Power digits share one backing vector; lower
-prepared spectra share another. The top power is transformed in arithmetic
-scratch when used at the root, so it needs no stored spectrum. Seed bytes stay
-on the stack; schoolbook sums reserve their usual capacity once and can grow
-for sparse, unbalanced products. All owners are dropped on return.
-This route requires
-more than 3072 significant bytes (on AVX-512F, 27 KiB; on AVX2 without
-AVX-512F, 16 KiB; on Wasm with `simd128`, 768) and at least 5/8 utilization
-of its root transform, or 3/4 with `cache`. AVX2 without AVX-512F requires 7/8
-under both cache policies. Its tuning uses AVX2 dispatch on an AVX-512-capable
-host and translated x86 execution; older AVX2-only CPUs remain unmeasured.
-Utilization grows linearly with the
-input from 0.48 just above each transform-length step (`17 * 2^k + 1` bytes) to 0.97.
-With `cache`, cached Matrix leaves speed up only the division tree, so its crossover
-is higher. Wasm division trees keep Horner leaves under both policies: scalar Wasm
-needs 9/16 utilization and Wasm `simd128` none. With NEON and on Wasm the default
-encoder's NTT threshold equals the route's minimum, so the route replaces batched
-encoding there. On Zen 5 the division tree with
-IFMA Karatsuba products is faster up to about 26 KiB. Heavily padded sizes,
-significant inputs above 16 MiB, x86 CPUs without AVX2 or AVX-512F and other targets
-keep the division tree. The carry pass runs four
-interleaved chains over quarters of the digits, then adds each quarter's carry
-into the next.
+each node. Three NTT primes recover the digit products; the shared vectorized
+three-prime Garner kernel (`Kernels::garner`) and one `u64` carry pass (splitting
+`q1 * q2` by `58^5` so no `u128` division is needed) also add `lo`. Products use
+the same negacyclic/cyclic [`Plan`](src/ntt/mod.rs) pieces as general NTT
+multiplication, keeping transform utilization above 80% across non-power-of-two
+sizes and eliminating the power-of-two padding cliffs. Powers and prepared
+transforms remain local to the conversion; each prepared power stores the pieces
+of its own `Plan` (reused directly on matching plans, by cyclic prefix on smaller
+cyclic pieces, or across piece plans when the stored plan is cyclic). Eligible
+conversions borrow the existing shared three-prime tables under `cache`; larger
+or uncached conversions build owned three-prime tables with `Tables::new`.
+Recursive calls reuse one digit workspace, holding the high child in scratch and
+the low child in the output until the carry pass consumes it. Power digits share
+one backing vector; lower prepared spectra share another. The top power is
+transformed in arithmetic scratch when used at the root, so it needs no stored
+spectrum. Seed bytes stay on the stack; schoolbook sums reserve their usual
+capacity once and can grow for sparse, unbalanced products. All owners are
+dropped on return.
+This route requires more than 3072 significant bytes (on AVX-512F, 27 KiB; on
+AVX2 without AVX-512F, 16 KiB; on Wasm with `simd128`, 768) and a root transform
+within `2^MAX_LOG` points (roughly 30 MiB of significant input). No separate
+utilization-fraction fallback is needed because `Plan` eliminates heavy padding.
+With NEON and on Wasm the default encoder's NTT threshold equals the route's
+minimum, so the route replaces batched encoding there. On Zen 5 the division
+tree with IFMA Karatsuba products is faster up to about 26 KiB. Inputs above the
+transform limit, x86 CPUs without AVX2 or AVX-512F and other targets keep the
+division tree. The carry pass runs four interleaved chains over quarters of the
+digits, then adds each quarter's carry into the next.
 
 [Matrix encoding](src/encode/matrix.rs) maps 32-bit words to base `58^4`;
 [decoding](src/matrix/mod.rs) maps four-character groups to base `2^32`.
@@ -179,8 +179,8 @@ On NEON the NTT decoder overtakes batched decoding before Karatsuba does.
 | --- | --- | --- |
 | Little-endian AArch64 + NEON | Matrix parsing/panels and character packing; fixed encoders; NTT butterflies, pointwise products and CRT | `matrix/neon.rs`, `encode/matrix/neon.rs`, `ntt/neon.rs` |
 | x86-64 SSE4.1 / AVX2 | Matrix panels; AVX2 Matrix parsing; AVX2 fixed 64-byte encoding; target-feature Rust NTT wrappers | `matrix/x86.rs`, `encode/matrix/x86.rs`, `ntt/x86.rs` |
-| x86-64 AVX-512 | Native NTT and the base-`58^3` encoder's two-prime CRT; VBMI fixed 64-byte encoding; IFMA radix-`2^52` schoolbook leaves | `ntt/avx512.rs`, `encode/matrix/x86.rs`, `mul_ifma/avx512.rs` |
-| Wasm with `simd128` | Matrix parsing/panels; fixed 64-byte column sums and characters; NTT butterflies, pointwise products and CRT, including the base-`58^3` encoder's two-prime CRT | `matrix/wasm.rs`, `encode/matrix/wasm.rs`, `ntt/wasm.rs` |
+| x86-64 AVX-512 | Native NTT; VBMI fixed 64-byte encoding; IFMA radix-`2^52` schoolbook leaves | `ntt/avx512.rs`, `encode/matrix/x86.rs`, `mul_ifma/avx512.rs` |
+| Wasm with `simd128` | Matrix parsing/panels; fixed 64-byte column sums and characters; NTT butterflies, pointwise products and CRT | `matrix/wasm.rs`, `encode/matrix/wasm.rs`, `ntt/wasm.rs` |
 | Scalar Wasm and other targets | Portable kernels; LLVM may vectorize them when the target permits it | Shared portable modules |
 
 On x86, runtime checks guard the required ISA combinations. With `std`, detection
@@ -273,15 +273,16 @@ larger table before the first product. Both bounds cover Karatsuba and preserve
 the DC, block and split inequalities.
 These are operand bounds in `u64` limbs, not total conversion memory.
 
-The two-prime radix encoder batches spectra and child workspace in one `i32`
-arena. If the root needs `P` transform points and spectra need `S` elements, the
-arena holds `max(S + 3*P/2, 3*P)` elements instead of `S + 3*P`. Every child and
-power-building square fits `P/2` points: for the digit count of `256^b` in base
-`58^3`, `d(2*b)` is `2*d(b)` or `2*d(b)-1`, and parity removes the apparent
-extra point at the boundary. After both root children finish, the power metadata
-and its spectrum borrows are dropped. The entire arena then serves the root's
-`2*P` residues and `P` temporary elements. The scalar sums buffer is preserved.
-This never increases the arena payload, including small inputs with no spectra.
+The base-`58^5` radix encoder batches prepared spectra and child workspace in one
+`i32` arena. Each level's `Plan` has nondecreasing `width()` and `max_piece()`,
+so a child or power-building square needs `3 * width + max_piece` elements and
+the root needs `3 * root_width + root_max_piece`. With `S` total spectrum
+elements across levels `0..levels - 1` above `THRESHOLD`, the arena holds
+`max(S + 3 * child_width + child_max_piece, 3 * root_width + root_max_piece)`
+elements. After both root children finish, the stack-held power metadata and its spectrum
+borrows end, and the entire arena serves the root's residues and temporary piece
+buffer. The scalar sums buffer is preserved. This never increases the arena
+payload, including small inputs with no spectra.
 
 | Retained with `cache` | Heap payload capacities | Static headers, 64-bit layout |
 | --- | ---: | ---: |
@@ -306,10 +307,11 @@ remain owned even with `cache`. The internal cache helper also accepts logs 1–
 filling those would raise its NTT bound to 3,145,716 bytes.
 
 Retained capacities exclude allocator overhead, construction scratch, prepared
-powers, stack and concurrent conversions. The division-tree route can require
-12 MiB of owned twiddles for a 4 MiB significant encode. The selected AArch64,
-x86 and Wasm radix route uses two prime tables instead of three, pools its digit and
-prepared-spectrum scratch, and retains nothing under either cache policy. The
+powers, stack and concurrent conversions. Both the division-tree and radix
+routes can require 12 MiB of owned three-prime twiddles for a 4 MiB significant
+encode. The selected AArch64, x86 and Wasm radix route packs five Base58 digits
+per `u32`, pools its digit and prepared-spectrum scratch, avoids Matrix leaf
+caches, and retains nothing itself under either cache policy. The
 [performance guide](docs/performance.md#cache-and-memory) explains how to measure
 requested-layout peaks separately from timing and gives measured internal heap
 by payload size, including first-call setup and retained tables. Caller input and
