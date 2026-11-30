@@ -238,7 +238,7 @@ fn encode_value(
         + (1..levels)
             .map(|i| 2 * power_capacity(unit << (i - 1)))
             .sum::<usize>();
-    let spectrum_len = (0..levels - 1)
+    let spectrum_len = (0..levels.saturating_sub(2))
         .filter_map(|i| {
             let digits = power_capacity(unit << i);
             (digits >= THRESHOLD).then(|| 3 * Plan::for_points(2 * digits).width())
@@ -280,8 +280,10 @@ fn encode_value(
     let len = leaf_into(&bytes[..unit + 1], seed);
     let mut digits = &seed[..len];
     for (i, slot_power) in powers[..levels].iter_mut().enumerate() {
-        // The top power serves only the root; transforming it in work avoids storing it.
-        let spectrum = if i + 1 < levels && digits.len() >= THRESHOLD {
+        // The top two powers are transformed in work on use (the root once, the second
+        // squared once without a stored spectrum and multiplied at most twice), keeping
+        // the arena near `root_work`.
+        let spectrum = if i + 2 < levels && digits.len() >= THRESHOLD {
             let len = 3 * Plan::for_points(2 * digits.len()).width();
             let slot;
             (slot, spectrum_storage) = spectrum_storage.split_at_mut(len);
@@ -1067,6 +1069,11 @@ mod tests {
                         square,
                         "square length {m}"
                     );
+                    assert_eq!(
+                        arithmetic.multiply(&b, &b, None),
+                        square,
+                        "unprepared square length {m}"
+                    );
                     let add: Vec<u32> = (value(&b) - Natural::from(1u8)).to_digits_asc(&BASE);
                     let sum: Vec<u32> =
                         (&value(&a) * &value(&b) + value(&add)).to_digits_asc(&BASE);
@@ -1163,8 +1170,8 @@ mod tests {
     fn non_power_of_two_and_plan_transitions_match_malachite() {
         let mut rng = Xoshiro256PlusPlus::seed_from_u64(5807);
         for len in [
-            4_353, 8_705, 12_288, 16_384, 17_409, 24_576, 35_000, 36_864, 49_152, 57_344, 69_633,
-            98_304, 107_972, 147_456, 196_608, 229_376, 393_216,
+            929, 1_857, 4_353, 8_705, 12_288, 16_384, 17_409, 24_576, 35_000, 36_864, 49_152,
+            57_344, 69_633, 98_304, 107_972, 147_456, 196_608, 209_932, 229_376, 393_216,
         ] {
             let mut random = vec![0; len + 5];
             rng.fill_bytes(&mut random[5..]);

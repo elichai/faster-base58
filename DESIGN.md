@@ -78,11 +78,11 @@ conversions borrow the existing shared three-prime tables under `cache`; larger
 or uncached conversions build owned three-prime tables with `Tables::new`.
 Recursive calls reuse one digit workspace, holding the high child in scratch and
 the low child in the output until the carry pass consumes it. Power digits share
-one backing vector; lower prepared spectra share another. The top power is
-transformed in arithmetic scratch when used at the root, so it needs no stored
-spectrum. Seed bytes stay on the stack; schoolbook sums reserve their usual
-capacity once and can grow for sparse, unbalanced products. All owners are
-dropped on return.
+one backing vector; lower prepared spectra and child transform scratch share one
+`i32` arena. The top two powers are transformed in arithmetic scratch on use, so
+they need no stored spectra. Seed bytes stay on the stack; schoolbook sums
+reserve their usual capacity once and can grow for sparse, unbalanced products.
+All owners are dropped on return.
 This route requires more than 3072 significant bytes (on AVX-512F, 27 KiB; on
 AVX2 without AVX-512F, 16 KiB; on Wasm with `simd128`, 768) and a root transform
 within `2^MAX_LOG` points (roughly 30 MiB of significant input). No separate
@@ -277,8 +277,9 @@ The base-`58^5` radix encoder batches prepared spectra and child workspace in on
 `i32` arena. Each level's `Plan` has nondecreasing `width()` and `max_piece()`,
 so a child or power-building square needs `3 * width + max_piece` elements and
 the root needs `3 * root_width + root_max_piece`. With `S` total spectrum
-elements across levels `0..levels - 1` above `THRESHOLD`, the arena holds
-`max(S + 3 * child_width + child_max_piece, 3 * root_width + root_max_piece)`
+elements across levels `0..levels.saturating_sub(2)` above `THRESHOLD` (skipping
+the top two powers, which are transformed in arithmetic scratch on use), the
+arena holds `max(S + 3 * child_width + child_max_piece, 3 * root_width + root_max_piece)`
 elements. After both root children finish, the stack-held power metadata and its spectrum
 borrows end, and the entire arena serves the root's residues and temporary piece
 buffer. The scalar sums buffer is preserved. This never increases the arena
