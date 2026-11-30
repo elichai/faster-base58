@@ -209,8 +209,8 @@ exclude first-use setup. See [cache and memory costs](docs/performance.md#cache-
 | Cache family | Maximum retained heap payload across production classes |
 | --- | ---: |
 | Encoding and decoding Matrix tables | 18,617,760 B (17.8 MiB) |
-| NTT twiddles | 3,145,536 B (3.0 MiB) |
-| **Combined** | **21,763,296 B (20.8 MiB)** |
+| NTT twiddles | 983,016 B (960 KiB) |
+| **Combined** | **19,600,776 B (18.7 MiB)** |
 
 This is retained table capacity, **not a limit on total active heap**: per-call
 scratch, larger owned tables, allocator overhead and concurrent calls add to it.

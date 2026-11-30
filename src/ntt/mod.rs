@@ -55,7 +55,7 @@ use crate::dc::Multiplier;
 use crate::mul;
 #[cfg(feature = "cache")]
 use tables::cache::CACHE_MAX_LOG;
-use tables::{MAX_LOG, PRIMES, Prime, Tables};
+use tables::{MAX_LOG, PRIMES, Prime, Tables, Twiddles};
 
 /// Products whose shorter operand has fewer limbs than this use Karatsuba. On an M5 Pro,
 /// starting transforms at 256-1024 limbs with Toom-3 below them made whole decodes and
@@ -295,7 +295,7 @@ impl Ntt {
         let mut data = vec![0; 3 * n];
         for ((f, p), tw) in data.chunks_exact_mut(n).zip(PRIMES).zip(&t.tw) {
             (self.kernels.load)(f, b, p);
-            (self.kernels.forward)(f, p, tw.zeta());
+            (self.kernels.forward)(f, p, tw);
         }
         Some(Prepared {
             log,
@@ -488,15 +488,15 @@ fn wrapped(
     let rs = [&mut *r1, &mut *r2, &mut *r3];
     for (j, ((r, p), tw)) in rs.into_iter().zip(PRIMES).zip(&t.tw).enumerate() {
         (k.load)(r, a, p);
-        (k.forward)(r, p, tw.zeta());
+        (k.forward)(r, p, tw);
         if let Some(f) = fb {
             (k.pointwise)(r, &f.prime(j)[..n], p);
         } else {
             (k.load)(tmp, b, p);
-            (k.forward)(tmp, p, tw.zeta());
+            (k.forward)(tmp, p, tw);
             (k.pointwise)(r, tmp, p);
         }
-        (k.inverse)(r, p, tw.zeta());
+        (k.inverse)(r, p, tw);
     }
     (k.garner)([&mut *r1, &mut *r2, &mut *r3]);
     crt::carry_wrapped(out, [r1, r2, r3]);
@@ -509,21 +509,18 @@ pub(crate) struct Kernels {
     /// into `(-q, q)`, and zeroes the rest of `dst`.
     pub load: fn(dst: &mut [i32], limbs: &[u64], p: Prime),
     /// Cyclic CT forward transform: natural order in, bit-reversed order out. `a.len()`
-    /// is a power of two, at least 8. `zeta` contains at least `a.len() / 2` roots from
-    /// [`tables::Twiddles::zeta`].
-    pub forward: fn(a: &mut [i32], p: Prime, zeta: &[i32]),
+    /// is a power of two, at least 8. `tw` serves at least `a.len() / 2` roots.
+    pub forward: fn(a: &mut [i32], p: Prime, tw: &Twiddles),
     /// Negacyclic CT forward transform: natural order in, bit-reversed order out at odd
     /// frequencies, without a separate twist pass. `a.len()` is a power of two, at least
-    /// 8. `zeta` contains at least `a.len()` roots from [`tables::Twiddles::zeta`].
-    pub forward_nega: fn(a: &mut [i32], p: Prime, zeta: &[i32]),
+    /// 8. `tw` serves at least `a.len()` roots.
+    pub forward_nega: fn(a: &mut [i32], p: Prime, tw: &Twiddles),
     /// Cyclic GS inverse transform: bit-reversed order in, natural order out, times
-    /// `a.len()`. `zeta` contains at least `a.len() / 2` roots from
-    /// [`tables::Twiddles::zeta`].
-    pub inverse: fn(a: &mut [i32], p: Prime, zeta: &[i32]),
+    /// `a.len()`. `tw` serves at least `a.len() / 2` roots.
+    pub inverse: fn(a: &mut [i32], p: Prime, tw: &Twiddles),
     /// Negacyclic GS inverse transform: bit-reversed order in, natural order out, times
-    /// `a.len()`, without a separate untwist pass. `zeta` contains at least `a.len()`
-    /// roots from [`tables::Twiddles::zeta`].
-    pub inverse_nega: fn(a: &mut [i32], p: Prime, zeta: &[i32]),
+    /// `a.len()`, without a separate untwist pass. `tw` serves at least `a.len()` roots.
+    pub inverse_nega: fn(a: &mut [i32], p: Prime, tw: &Twiddles),
     /// `a[i] = a[i] * b[i] / a.len()`.
     pub pointwise: fn(a: &mut [i32], b: &[i32], p: Prime),
     /// [`Kernels::pointwise`] of `a` with itself: `a[i] = a[i]^2 / a.len()`.
@@ -719,7 +716,7 @@ fn transform(
             Some(f) if ptr::eq(a, b) => r.copy_from_slice(f),
             _ => {
                 (k.load)(r, a, p);
-                (k.forward)(r, p, tw.zeta());
+                (k.forward)(r, p, tw);
             }
         }
         if ptr::eq(a, b) {
@@ -728,10 +725,10 @@ fn transform(
             (k.pointwise)(r, f, p);
         } else {
             (k.load)(tmp, b, p);
-            (k.forward)(tmp, p, tw.zeta());
+            (k.forward)(tmp, p, tw);
             (k.pointwise)(r, tmp, p);
         }
-        (k.inverse)(r, p, tw.zeta());
+        (k.inverse)(r, p, tw);
     }
     // Only the first `2 * out.len() <= n` coefficients can be non-zero.
     let m = (2 * out.len()).next_multiple_of(4);
@@ -850,7 +847,7 @@ fn pieces(
                 Some(f) if ptr::eq(a, b) => x.copy_from_slice(f),
                 _ => {
                     load(x, a, sa);
-                    fwd(x, p, tw.zeta());
+                    fwd(x, p, tw);
                 }
             }
             if ptr::eq(a, b) {
@@ -860,10 +857,10 @@ fn pieces(
             } else {
                 let y = &mut tmp[..d];
                 load(y, b, sb);
-                fwd(y, p, tw.zeta());
+                fwd(y, p, tw);
                 (k.pointwise)(x, y, p);
             }
-            inv(x, p, tw.zeta());
+            inv(x, p, tw);
         };
         let mut rest = &mut *r;
         for &m in plan.nega() {
@@ -1405,15 +1402,15 @@ mod tests {
                     let b: Vec<u64> = (0..len).map(|_| rng.next_u64()).collect();
                     let mut full = vec![0; n];
                     (k.load)(&mut full, &b, p);
-                    (k.forward)(&mut full, p, tw.zeta());
+                    (k.forward)(&mut full, p, tw);
                     let pieces = (3..n.ilog2()).map(|log| 1 << log);
                     for (d, nega) in pieces.flat_map(|d| [(d, true), (d, false)]) {
                         let mut x = vec![0; d];
                         fold(&mut x, &b, p, nega, &k);
                         if nega {
-                            (k.forward_nega)(&mut x, p, tw.zeta());
+                            (k.forward_nega)(&mut x, p, tw);
                         } else {
-                            (k.forward)(&mut x, p, tw.zeta());
+                            (k.forward)(&mut x, p, tw);
                         }
                         let at = if nega { d } else { 0 };
                         let msg = format!("n {n}, {len} limbs, d {d}, negacyclic {nega}");
@@ -1511,9 +1508,9 @@ mod tests {
                     let mixed: Vec<i32> = (0..n).map(|i| if i % 3 == 0 { m } else { -m }).collect();
                     for x in [vec![m; n], vec![-m; n], mixed] {
                         let mut a = x.clone();
-                        (k.forward)(&mut a, p, tw.zeta());
+                        (k.forward)(&mut a, p, tw);
                         assert!(a.iter().all(|v| v.abs() < p.q), "n {n}");
-                        (k.inverse)(&mut a, p, tw.zeta());
+                        (k.inverse)(&mut a, p, tw);
                         assert!(a.iter().all(|v| v.abs() < p.q), "n {n}");
                         for (&got, &x) in a.iter().zip(&x) {
                             let want = modq(x as i128 * n as i128, p.q);
@@ -1521,9 +1518,9 @@ mod tests {
                         }
                         if n < 1 << 14 {
                             let mut a = x.clone();
-                            (k.forward_nega)(&mut a, p, tw.zeta());
+                            (k.forward_nega)(&mut a, p, tw);
                             assert!(a.iter().all(|v| v.abs() < p.q), "nega n {n}");
-                            (k.inverse_nega)(&mut a, p, tw.zeta());
+                            (k.inverse_nega)(&mut a, p, tw);
                             assert!(a.iter().all(|v| v.abs() < p.q), "nega n {n}");
                             for (&got, &x) in a.iter().zip(&x) {
                                 let want = modq(x as i128 * n as i128, p.q);
@@ -1858,7 +1855,8 @@ mod tests {
         );
         assert_eq!(got[0].log, LOG);
         for (g, w) in got[0].tw.iter().zip(&Tables::new(LOG).tw) {
-            assert_eq!(g.zeta(), w.zeta());
+            assert_eq!(g.lo(), w.lo());
+            assert_eq!(g.hi(), w.hi());
         }
     }
 
@@ -2049,26 +2047,25 @@ mod tests {
         let mut rng = Xoshiro256PlusPlus::seed_from_u64(40);
         let tables = Tables::new(17);
         for (p, tw) in PRIMES.into_iter().zip(&tables.tw) {
-            let zeta = tw.zeta();
             for log in 3..=16 {
                 let n = 1 << log;
                 let x = samples(&mut rng, p.q, n)[..n].to_vec();
                 let y = samples(&mut rng, p.q, n)[..n].to_vec();
                 let (mut a, mut b) = (x.clone(), x.clone());
-                (k.forward)(&mut a, p, zeta);
-                portable::forward(&mut b, p, zeta);
+                (k.forward)(&mut a, p, tw);
+                portable::forward(&mut b, p, tw);
                 assert_eq!(a, b, "forward, n {n}");
                 let (mut a, mut b) = (x.clone(), x.clone());
-                (k.forward_nega)(&mut a, p, zeta);
-                portable::forward_nega(&mut b, p, zeta);
+                (k.forward_nega)(&mut a, p, tw);
+                portable::forward_nega(&mut b, p, tw);
                 assert_eq!(a, b, "forward_nega, n {n}");
                 let (mut a, mut b) = (x.clone(), x.clone());
-                (k.inverse)(&mut a, p, zeta);
-                portable::inverse(&mut b, p, zeta);
+                (k.inverse)(&mut a, p, tw);
+                portable::inverse(&mut b, p, tw);
                 assert_eq!(a, b, "inverse, n {n}");
                 let (mut a, mut b) = (x.clone(), x.clone());
-                (k.inverse_nega)(&mut a, p, zeta);
-                portable::inverse_nega(&mut b, p, zeta);
+                (k.inverse_nega)(&mut a, p, tw);
+                portable::inverse_nega(&mut b, p, tw);
                 assert_eq!(a, b, "inverse_nega, n {n}");
                 let (mut a, mut b) = (x.clone(), x.clone());
                 (k.pointwise)(&mut a, &y, p);

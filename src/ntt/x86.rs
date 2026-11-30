@@ -4,7 +4,7 @@ use super::portable::{
     fold_sub, forward, forward_nega, garner, halves, inverse, inverse_nega, load, load_add, pair,
     pointwise, square,
 };
-use super::tables::Prime;
+use super::tables::{Prime, Twiddles};
 
 /// The auxiliary kernels compiled for `$feature`, paired with caller-supplied transforms
 /// and pointwise products.
@@ -67,10 +67,10 @@ macro_rules! aux_kernels {
 ///
 /// The CPU must support AVX-512F.
 pub(super) unsafe fn avx512_with(
-    forward: fn(&mut [i32], Prime, &[i32]),
-    forward_nega: fn(&mut [i32], Prime, &[i32]),
-    inverse: fn(&mut [i32], Prime, &[i32]),
-    inverse_nega: fn(&mut [i32], Prime, &[i32]),
+    forward: fn(&mut [i32], Prime, &Twiddles),
+    forward_nega: fn(&mut [i32], Prime, &Twiddles),
+    inverse: fn(&mut [i32], Prime, &Twiddles),
+    inverse_nega: fn(&mut [i32], Prime, &Twiddles),
     pointwise: fn(&mut [i32], &[i32], Prime),
     square: fn(&mut [i32], Prime),
 ) -> super::Kernels {
@@ -91,20 +91,20 @@ pub(super) fn kernels() -> Option<super::Kernels> {
         return None;
     }
     #[target_feature(enable = "avx2")]
-    fn tf_forward(a: &mut [i32], p: Prime, zeta: &[i32]) {
-        forward(a, p, zeta)
+    fn tf_forward(a: &mut [i32], p: Prime, tw: &Twiddles) {
+        forward(a, p, tw)
     }
     #[target_feature(enable = "avx2")]
-    fn tf_forward_nega(a: &mut [i32], p: Prime, zeta: &[i32]) {
-        forward_nega(a, p, zeta)
+    fn tf_forward_nega(a: &mut [i32], p: Prime, tw: &Twiddles) {
+        forward_nega(a, p, tw)
     }
     #[target_feature(enable = "avx2")]
-    fn tf_inverse(a: &mut [i32], p: Prime, zeta: &[i32]) {
-        inverse(a, p, zeta)
+    fn tf_inverse(a: &mut [i32], p: Prime, tw: &Twiddles) {
+        inverse(a, p, tw)
     }
     #[target_feature(enable = "avx2")]
-    fn tf_inverse_nega(a: &mut [i32], p: Prime, zeta: &[i32]) {
-        inverse_nega(a, p, zeta)
+    fn tf_inverse_nega(a: &mut [i32], p: Prime, tw: &Twiddles) {
+        inverse_nega(a, p, tw)
     }
     #[target_feature(enable = "avx2")]
     fn tf_pointwise(a: &mut [i32], b: &[i32], p: Prime) {

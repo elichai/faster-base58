@@ -11,7 +11,7 @@ use core::arch::aarch64::*;
 use super::Kernels;
 use super::crt::GARNER;
 use super::portable::{self, L1_BLOCK, inv_idx, reduces_x};
-use super::tables::{PRIMES, Prime, S};
+use super::tables::{PRIMES, Prime, S, Twiddles};
 
 /// [`Prime::mont`]: `sqdmulh(a, w)` is `floor(a w / 2^31)`, and its difference with
 /// `floor(m q / 2^31)` is even, because `a w = m q mod 2^32`. `sqdmulh` saturates only
@@ -35,6 +35,71 @@ fn reduce(x: int32x4_t, q: int32x4_t, v: int32x4_t) -> int32x4_t {
 #[target_feature(enable = "neon")]
 fn normalize(x: int32x4_t, q: int32x4_t) -> int32x4_t {
     vaddq_s32(x, vandq_s32(vshrq_n_s32::<31>(x), q))
+}
+
+/// [`Prime::balance`] for values in `(-q, q)`.
+#[inline]
+#[target_feature(enable = "neon")]
+fn balance(x: int32x4_t, q: int32x4_t, h: int32x4_t, neg_h: int32x4_t) -> int32x4_t {
+    // `gt` is `-1` where `x > h`, `lt` is `-1` where `x < -h`, so `gt - lt` is `-1`, `+1`, or `0`.
+    let gt = vreinterpretq_s32_u32(vcgtq_s32(x, h));
+    let lt = vreinterpretq_s32_u32(vcltq_s32(x, neg_h));
+    vmlaq_s32(x, vsubq_s32(gt, lt), q)
+}
+
+/// Materializes chunk-local twiddles `local[(1 << s) + b] = zeta[(g << s) + b]` into
+/// `local[1..L1_BLOCK]` for chunk base `g >= 1`.
+#[inline]
+#[target_feature(enable = "neon")]
+fn fill_chunk_twiddles(local: &mut [i32; L1_BLOCK], tw: &Twiddles, g: usize, p: Prime) {
+    let lo = tw.lo();
+    let (qv, hv, neg_hv) = (
+        vdupq_n_s32(p.q),
+        vdupq_n_s32(p.q / 2),
+        vdupq_n_s32(-(p.q / 2)),
+    );
+    let mut s = 0u32;
+    let mut m = 1usize;
+    while m < L1_BLOCK {
+        let base = g << s;
+        let dst = &mut local[m..2 * m];
+        if base + m <= lo.len() {
+            dst.copy_from_slice(&lo[base..base + m]);
+        } else {
+            let f = tw.get(base, p);
+            let fq = p.wq(f);
+            if m < 4 {
+                for (d, &w) in dst.iter_mut().zip(&lo[..m]) {
+                    *d = p.balance(p.mont(w, f, fq));
+                }
+            } else {
+                let (fv, fqv) = (vdupq_n_s32(f), vdupq_n_s32(fq));
+                let sp = lo.as_ptr();
+                let dp = dst.as_mut_ptr();
+                if m == 4 {
+                    // SAFETY: `m == 4 <= lo.len()`, `dst.len() == 4`.
+                    unsafe {
+                        let w = vld1q_s32(sp);
+                        vst1q_s32(dp, balance(mont(w, fv, fqv, qv), qv, hv, neg_hv));
+                    }
+                } else {
+                    for i in (0..m).step_by(8) {
+                        // SAFETY: `m` is a power of two >= 8 and `m <= lo.len()`, so `i + 8 <= m`.
+                        unsafe {
+                            let w0 = vld1q_s32(sp.add(i));
+                            let w1 = vld1q_s32(sp.add(i + 4));
+                            let r0 = balance(mont(w0, fv, fqv, qv), qv, hv, neg_hv);
+                            let r1 = balance(mont(w1, fv, fqv, qv), qv, hv, neg_hv);
+                            vst1q_s32(dp.add(i), r0);
+                            vst1q_s32(dp.add(i + 4), r1);
+                        }
+                    }
+                }
+            }
+        }
+        s += 1;
+        m *= 2;
+    }
 }
 
 #[inline]
@@ -63,24 +128,24 @@ pub(crate) fn load(dst: &mut [i32], limbs: &[u64], p: Prime) {
     unsafe { load_neon(dst, limbs, p) }
 }
 
-pub(crate) fn forward(a: &mut [i32], p: Prime, zeta: &[i32]) {
+pub(crate) fn forward(a: &mut [i32], p: Prime, tw: &Twiddles) {
     // SAFETY: NEON is enabled for this build.
-    unsafe { forward_neon::<false>(a, p, zeta) }
+    unsafe { forward_neon::<false>(a, p, tw) }
 }
 
-pub(crate) fn forward_nega(a: &mut [i32], p: Prime, zeta: &[i32]) {
+pub(crate) fn forward_nega(a: &mut [i32], p: Prime, tw: &Twiddles) {
     // SAFETY: NEON is enabled for this build.
-    unsafe { forward_neon::<true>(a, p, zeta) }
+    unsafe { forward_neon::<true>(a, p, tw) }
 }
 
-pub(crate) fn inverse(a: &mut [i32], p: Prime, zeta: &[i32]) {
+pub(crate) fn inverse(a: &mut [i32], p: Prime, tw: &Twiddles) {
     // SAFETY: NEON is enabled for this build.
-    unsafe { inverse_neon::<false>(a, p, zeta) }
+    unsafe { inverse_neon::<false>(a, p, tw) }
 }
 
-pub(crate) fn inverse_nega(a: &mut [i32], p: Prime, zeta: &[i32]) {
+pub(crate) fn inverse_nega(a: &mut [i32], p: Prime, tw: &Twiddles) {
     // SAFETY: NEON is enabled for this build.
-    unsafe { inverse_neon::<true>(a, p, zeta) }
+    unsafe { inverse_neon::<true>(a, p, tw) }
 }
 
 pub(crate) fn pointwise(a: &mut [i32], b: &[i32], p: Prime) {
@@ -150,41 +215,73 @@ fn load_neon(dst: &mut [i32], limbs: &[u64], p: Prime) {
     tail.fill(0);
 }
 
+#[inline]
 #[target_feature(enable = "neon")]
-fn forward_neon<const NEGA: bool>(a: &mut [i32], p: Prime, zeta: &[i32]) {
+fn forward_chunk<const ALL_TWIDDLES: bool>(
+    chunk: &mut [i32],
+    h: usize,
+    cbase: usize,
+    stage: u32,
+    p: Prime,
+    zeta: &[i32],
+) {
+    let mut ch = h;
+    let mut cstage = stage;
+    let mut cbase = cbase;
+    while ch >= 4 {
+        forward_stage_dispatch::<ALL_TWIDDLES>(chunk, ch, cbase, cstage, p, zeta);
+        cstage += 1;
+        ch /= 2;
+        cbase *= 2;
+    }
+    // Fused h = 2 and h = 1 stages.
+    if reduces_x(cstage) {
+        forward_last2::<ALL_TWIDDLES, true>(chunk, cbase, p, zeta);
+    } else {
+        forward_last2::<ALL_TWIDDLES, false>(chunk, cbase, p, zeta);
+    }
+}
+
+#[target_feature(enable = "neon")]
+fn forward_neon<const NEGA: bool>(a: &mut [i32], p: Prime, tw: &Twiddles) {
     let n = a.len();
     let need = if NEGA { n } else { n / 2 };
-    assert!(n.is_power_of_two() && n >= 8 && zeta.len() >= need);
+    assert!(n.is_power_of_two() && n >= 8 && tw.len() >= need);
+    let lo = tw.lo();
     let mut stage = 0u32;
     let mut h = n / 2;
     let mut base = usize::from(NEGA);
     while 2 * h > L1_BLOCK {
-        forward_stage_dispatch::<NEGA>(a, h, base, stage, p, zeta);
+        forward_stage_dispatch::<NEGA>(a, h, base, stage, p, lo);
         stage += 1;
         h /= 2;
         base *= 2;
     }
-    for (k, chunk) in a.chunks_exact_mut(2 * h).enumerate() {
-        let mut ch = h;
-        let mut cstage = stage;
-        let mut cbase = base + k;
-        while ch >= 4 {
+    let chunk_size = 2 * h;
+    if need <= lo.len() {
+        for (k, chunk) in a.chunks_exact_mut(chunk_size).enumerate() {
+            let g = base + k;
             if !NEGA && k == 0 {
-                forward_stage_dispatch::<false>(chunk, ch, cbase, cstage, p, zeta);
+                forward_chunk::<false>(chunk, h, g, stage, p, lo);
             } else {
-                forward_stage_dispatch::<true>(chunk, ch, cbase, cstage, p, zeta);
+                forward_chunk::<true>(chunk, h, g, stage, p, lo);
             }
-            cstage += 1;
-            ch /= 2;
-            cbase *= 2;
         }
-        // Fused h = 2 and h = 1 stages.
-        let rx2 = reduces_x(cstage);
-        match (!NEGA && k == 0, rx2) {
-            (true, false) => forward_last2::<false, false>(chunk, cbase, p, zeta),
-            (true, true) => forward_last2::<false, true>(chunk, cbase, p, zeta),
-            (false, false) => forward_last2::<true, false>(chunk, cbase, p, zeta),
-            (false, true) => forward_last2::<true, true>(chunk, cbase, p, zeta),
+    } else {
+        let shift1 = h.trailing_zeros();
+        let mut local = [0i32; L1_BLOCK];
+        for (k, chunk) in a.chunks_exact_mut(chunk_size).enumerate() {
+            let g = base + k;
+            if ((g + 1) << shift1) <= lo.len() {
+                if !NEGA && k == 0 {
+                    forward_chunk::<false>(chunk, h, g, stage, p, lo);
+                } else {
+                    forward_chunk::<true>(chunk, h, g, stage, p, lo);
+                }
+            } else {
+                fill_chunk_twiddles(&mut local, tw, g, p);
+                forward_chunk::<true>(chunk, h, 1, stage, p, &local);
+            }
         }
     }
 }
@@ -342,41 +439,69 @@ fn forward_last2<const ALL_TWIDDLES: bool, const RX2: bool>(
     }
 }
 
+#[inline]
 #[target_feature(enable = "neon")]
-fn inverse_neon<const NEGA: bool>(a: &mut [i32], p: Prime, zeta: &[i32]) {
+fn inverse_chunk<const ALL_TWIDDLES: bool>(
+    chunk: &mut [i32],
+    top_g: usize,
+    p: Prime,
+    zeta: &[i32],
+) {
+    let chunk_size = chunk.len();
+    let shift1 = (chunk_size / 2).trailing_zeros();
+    let base1 = top_g << shift1;
+    let base2 = base1 >> 1;
+    inverse_first2::<ALL_TWIDDLES>(chunk, base1, base2, p, zeta);
+    let mut h = 4usize;
+    let mut shift = shift1 - 2;
+    while h < chunk_size {
+        let cbase = top_g << shift;
+        inverse_stage::<ALL_TWIDDLES>(chunk, h, cbase, p, zeta);
+        h *= 2;
+        shift = shift.saturating_sub(1);
+    }
+}
+
+#[target_feature(enable = "neon")]
+fn inverse_neon<const NEGA: bool>(a: &mut [i32], p: Prime, tw: &Twiddles) {
     let n = a.len();
     let need = if NEGA { n } else { n / 2 };
-    assert!(n.is_power_of_two() && n >= 8 && zeta.len() >= need);
+    assert!(n.is_power_of_two() && n >= 8 && tw.len() >= need);
+    let lo = tw.lo();
     let chunk_size = n.min(L1_BLOCK);
     let top_blocks = n / chunk_size;
     let top_base = if NEGA { top_blocks } else { 0 };
-    for (k, chunk) in a.chunks_exact_mut(chunk_size).enumerate() {
-        let shift1 = (chunk_size / 2).trailing_zeros();
-        let base1 = (top_base + k) << shift1;
-        let base2 = base1 >> 1;
-        if !NEGA && k == 0 {
-            inverse_first2::<false>(chunk, base1, base2, p, zeta);
-        } else {
-            inverse_first2::<true>(chunk, base1, base2, p, zeta);
-        }
-        let mut h = 4usize;
-        let mut shift = shift1 - 2;
-        while h < chunk_size {
-            let cbase = (top_base + k) << shift;
+    if need <= lo.len() {
+        for (k, chunk) in a.chunks_exact_mut(chunk_size).enumerate() {
+            let g = top_base + k;
             if !NEGA && k == 0 {
-                inverse_stage::<false>(chunk, h, cbase, p, zeta);
+                inverse_chunk::<false>(chunk, g, p, lo);
             } else {
-                inverse_stage::<true>(chunk, h, cbase, p, zeta);
+                inverse_chunk::<true>(chunk, g, p, lo);
             }
-            h *= 2;
-            shift = shift.saturating_sub(1);
+        }
+    } else {
+        let shift1 = (chunk_size / 2).trailing_zeros();
+        let mut local = [0i32; L1_BLOCK];
+        for (k, chunk) in a.chunks_exact_mut(chunk_size).enumerate() {
+            let g = top_base + k;
+            if ((g + 1) << shift1) <= lo.len() {
+                if !NEGA && k == 0 {
+                    inverse_chunk::<false>(chunk, g, p, lo);
+                } else {
+                    inverse_chunk::<true>(chunk, g, p, lo);
+                }
+            } else {
+                fill_chunk_twiddles(&mut local, tw, inv_idx(g), p);
+                inverse_chunk::<true>(chunk, 1, p, &local);
+            }
         }
     }
     let mut h = chunk_size;
     let mut blocks = n / (2 * h);
     while h < n {
         let base = if NEGA { blocks } else { 0 };
-        inverse_stage::<NEGA>(a, h, base, p, zeta);
+        inverse_stage::<NEGA>(a, h, base, p, lo);
         h *= 2;
         blocks /= 2;
     }
