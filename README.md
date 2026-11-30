@@ -31,8 +31,8 @@ also shows **peak internal heap** for a warm call, including retained cache tabl
 repeats and a separate fixture at each payload size; they are requested Rust
 layout bytes, not RSS. The
 no-allocation build uses zero internal heap. Heap measurements are dated
-**2026-11-25**, source
-[`472586e62d25`](https://github.com/elichai/faster-base58/commit/472586e62d2577e8fd99c9a30e91f31c7078b143).
+**2026-11-29**, source
+[`8c752824abca`](https://github.com/elichai/faster-base58/commit/8c752824abca395349faf08b96503b05c9f84084).
 [Heap measurement scope and first-call costs](docs/performance.md#cache-and-memory).
 
 ### Apple M5 Pro
@@ -45,9 +45,9 @@ Rust 1.99.1 / LLVM 23.1.1, AArch64; process CPU time, 5 processes × 3 file copi
 | 64 B | Encode: 23.8 ns; heap 0 B<br>Decode: 26 ns; heap 0 B | Encode: 23.8 ns; heap 0 B<br>Decode: 26 ns; heap 0 B | Encode: **23.7 ns**<br>Decode: **25.6 ns** | Encode: 2.95 µs<br>Decode: 1.36 µs | Encode: 77.5 ns<br>Decode: 95.9 ns |
 | 512 B | Encode: 1.8 µs; heap 0 B<br>Decode: 512 ns; heap 0 B | Encode: **596 ns**; heap 47 KiB<br>Decode: **479 ns**; heap 40.2 KiB | Encode: 1.91 µs<br>Decode: 515 ns | Encode: 234 µs<br>Decode: 78.1 µs | Encode: -<br>Decode: - |
 | 4 KiB | Encode: 71.3 µs; heap 82.4 KiB<br>Decode: 26 µs; heap 0 B | Encode: **28.9 µs**; heap 2.76 MiB<br>Decode: **24.9 µs**; heap 2.32 MiB | Encode: 106 µs<br>Decode: 26.1 µs | Encode: 15.3 ms<br>Decode: 5.1 ms | Encode: -<br>Decode: - |
-| 64 KiB | Encode: 1.84 ms; heap 1.28 MiB<br>Decode: 986 µs; heap 1.02 MiB | Encode: **1.8 ms**; heap 1.53 MiB<br>Decode: **943 µs**; heap 1.17 MiB | Encode: 25.8 ms<br>Decode: 6.17 ms | Encode: 3.95 s<br>Decode: 1.31 s | Encode: -<br>Decode: - |
-| 1 MiB | Encode: 43.2 ms; heap 17 MiB<br>Decode: 25.8 ms; heap 14.1 MiB | Encode: **42.9 ms**; heap 17 MiB<br>Decode: **25.1 ms**; heap 14.2 MiB | Encode: -<br>Decode: - | Encode: -<br>Decode: - | Encode: -<br>Decode: - |
-| 4 MiB | Encode: 206 ms; heap 66.4 MiB<br>Decode: 128 ms; heap 54.2 MiB | Encode: **204 ms**; heap 66.4 MiB<br>Decode: **126 ms**; heap 54.7 MiB | Encode: -<br>Decode: - | Encode: -<br>Decode: - | Encode: -<br>Decode: - |
+| 64 KiB | Encode: 1.84 ms; heap 1.28 MiB<br>Decode: 986 µs; heap 985 KiB | Encode: **1.8 ms**; heap 1.53 MiB<br>Decode: **943 µs**; heap 1.17 MiB | Encode: 25.8 ms<br>Decode: 6.17 ms | Encode: 3.95 s<br>Decode: 1.31 s | Encode: -<br>Decode: - |
+| 1 MiB | Encode: 43.2 ms; heap 17 MiB<br>Decode: 25.8 ms; heap 13.2 MiB | Encode: **42.9 ms**; heap 17 MiB<br>Decode: **25.1 ms**; heap 13.4 MiB | Encode: -<br>Decode: - | Encode: -<br>Decode: - | Encode: -<br>Decode: - |
+| 4 MiB | Encode: 206 ms; heap 66.4 MiB<br>Decode: 128 ms; heap 50.7 MiB | Encode: **204 ms**; heap 66.4 MiB<br>Decode: **126 ms**; heap 51.2 MiB | Encode: -<br>Decode: - | Encode: -<br>Decode: - | Encode: -<br>Decode: - |
 
 ![Public encode and decode times on Apple M5 Pro](assets/graphs/m5-public.svg)
 
@@ -62,9 +62,9 @@ Process CPU time, 3 processes × 4 file copies, pinned to CPU 1.
 | 64 B | Encode: **31 ns**; heap 0 B<br>Decode: 45.3 ns; heap 0 B | Encode: 31.4 ns; heap 0 B<br>Decode: 45.2 ns; heap 0 B | Encode: 31.4 ns<br>Decode: **45.1 ns** | Encode: 3.87 µs<br>Decode: 1.24 µs | Encode: 115 ns<br>Decode: 132 ns |
 | 512 B | Encode: 3.23 µs; heap 5.2 KiB<br>Decode: 858 ns; heap 0 B | Encode: **1.13 µs**; heap 47 KiB<br>Decode: **854 ns**; heap 0 B | Encode: 4.05 µs<br>Decode: 855 ns | Encode: 281 µs<br>Decode: 92.5 µs | Encode: -<br>Decode: - |
 | 4 KiB | Encode: 47.5 µs; heap 38.4 KiB<br>Decode: **15.6 µs**; heap 21.3 KiB | Encode: **39.5 µs**; heap 91.8 KiB<br>Decode: 15.7 µs; heap 30.3 KiB | Encode: 241 µs<br>Decode: 41.4 µs | Encode: 18 ms<br>Decode: 5.83 ms | Encode: -<br>Decode: - |
-| 64 KiB | Encode: 2.14 ms; heap 1.28 MiB<br>Decode: 924 µs; heap 952 KiB | Encode: **1.99 ms**; heap 1.53 MiB<br>Decode: **819 µs**; heap 1000 KiB | Encode: 61 ms<br>Decode: 9.9 ms | Encode: 4.62 s<br>Decode: 1.48 s | Encode: -<br>Decode: - |
-| 1 MiB | Encode: 46.5 ms; heap 17 MiB<br>Decode: 23.9 ms; heap 14 MiB | Encode: **46.4 ms**; heap 17 MiB<br>Decode: **22.4 ms**; heap 14.1 MiB | Encode: -<br>Decode: - | Encode: -<br>Decode: - | Encode: -<br>Decode: - |
-| 4 MiB | Encode: **218 ms**; heap 66.4 MiB<br>Decode: 118 ms; heap 54.1 MiB | Encode: **218 ms**; heap 66.4 MiB<br>Decode: **115 ms**; heap 54.1 MiB | Encode: -<br>Decode: - | Encode: -<br>Decode: - | Encode: -<br>Decode: - |
+| 64 KiB | Encode: 2.14 ms; heap 1.28 MiB<br>Decode: 924 µs; heap 896 KiB | Encode: **1.99 ms**; heap 1.53 MiB<br>Decode: **819 µs**; heap 1000 KiB | Encode: 61 ms<br>Decode: 9.9 ms | Encode: 4.62 s<br>Decode: 1.48 s | Encode: -<br>Decode: - |
+| 1 MiB | Encode: 46.5 ms; heap 17 MiB<br>Decode: 23.9 ms; heap 13.1 MiB | Encode: **46.4 ms**; heap 17 MiB<br>Decode: **22.4 ms**; heap 13.2 MiB | Encode: -<br>Decode: - | Encode: -<br>Decode: - | Encode: -<br>Decode: - |
+| 4 MiB | Encode: **218 ms**; heap 66.4 MiB<br>Decode: 118 ms; heap 50.6 MiB | Encode: **218 ms**; heap 66.4 MiB<br>Decode: **115 ms**; heap 50.6 MiB | Encode: -<br>Decode: - | Encode: -<br>Decode: - | Encode: -<br>Decode: - |
 
 ![Public encode and decode times on AMD EPYC 9B45 (GCP, generic x86-64)](assets/graphs/gcp-public.svg)
 
@@ -77,10 +77,10 @@ Rust 1.99.1; Node 26.13.1 / V8 14.6.202.34; scalar Wasm, V8 elapsed time, 5 proc
 | 32 B | Encode: 25.5 ns; heap 0 B<br>Decode: 52.2 ns; heap 0 B | Encode: 25.5 ns; heap 0 B<br>Decode: 49.7 ns; heap 0 B | Encode: **25.5 ns**<br>Decode: 52.5 ns | Encode: 647 ns<br>Decode: 214 ns | Encode: 44.5 ns<br>Decode: **40.7 ns** |
 | 64 B | Encode: 98.9 ns; heap 0 B<br>Decode: 137 ns; heap 0 B | Encode: 99 ns; heap 0 B<br>Decode: 132 ns; heap 0 B | Encode: 99.9 ns<br>Decode: 136 ns | Encode: 2.78 µs<br>Decode: 805 ns | Encode: **91 ns**<br>Decode: **124 ns** |
 | 512 B | Encode: 7.35 µs; heap 0 B<br>Decode: 5.77 µs; heap 0 B | Encode: **2.76 µs**; heap 46.9 KiB<br>Decode: **2.48 µs**; heap 40 KiB | Encode: 7.31 µs<br>Decode: 5.72 µs | Encode: 231 µs<br>Decode: 72.2 µs | Encode: -<br>Decode: - |
-| 4 KiB | Encode: 285 µs; heap 82.3 KiB<br>Decode: 186 µs; heap 60.3 KiB | Encode: **145 µs**; heap 2.76 MiB<br>Decode: **123 µs**; heap 2.32 MiB | Encode: 443 µs<br>Decode: 333 µs | Encode: 15.2 ms<br>Decode: 5.14 ms | Encode: -<br>Decode: - |
-| 64 KiB | Encode: 8.52 ms; heap 1.28 MiB<br>Decode: **5.95 ms**; heap 1.02 MiB | Encode: **8.51 ms**; heap 1.53 MiB<br>Decode: 5.96 ms; heap 1.02 MiB | Encode: 113 ms<br>Decode: 82.5 ms | Encode: 3.94 s<br>Decode: 1.33 s | Encode: -<br>Decode: - |
-| 1 MiB | Encode: 220 ms; heap 17 MiB<br>Decode: **155 ms**; heap 14.1 MiB | Encode: **219 ms**; heap 17 MiB<br>Decode: 155 ms; heap 14.1 MiB | Encode: -<br>Decode: - | Encode: -<br>Decode: - | Encode: -<br>Decode: - |
-| 4 MiB | Encode: **1.07 s**; heap 66.4 MiB<br>Decode: **763 ms**; heap 54.2 MiB | Encode: 1.08 s; heap 66.4 MiB<br>Decode: 766 ms; heap 54.2 MiB | Encode: -<br>Decode: - | Encode: -<br>Decode: - | Encode: -<br>Decode: - |
+| 4 KiB | Encode: 285 µs; heap 82.3 KiB<br>Decode: 186 µs; heap 56.8 KiB | Encode: **145 µs**; heap 2.76 MiB<br>Decode: **123 µs**; heap 2.32 MiB | Encode: 443 µs<br>Decode: 333 µs | Encode: 15.2 ms<br>Decode: 5.14 ms | Encode: -<br>Decode: - |
+| 64 KiB | Encode: 8.52 ms; heap 1.28 MiB<br>Decode: **5.95 ms**; heap 986 KiB | Encode: **8.51 ms**; heap 1.53 MiB<br>Decode: 5.96 ms; heap 1.02 MiB | Encode: 113 ms<br>Decode: 82.5 ms | Encode: 3.94 s<br>Decode: 1.33 s | Encode: -<br>Decode: - |
+| 1 MiB | Encode: 220 ms; heap 17 MiB<br>Decode: **155 ms**; heap 13.2 MiB | Encode: **219 ms**; heap 17 MiB<br>Decode: 155 ms; heap 13.2 MiB | Encode: -<br>Decode: - | Encode: -<br>Decode: - | Encode: -<br>Decode: - |
+| 4 MiB | Encode: **1.07 s**; heap 66.4 MiB<br>Decode: **763 ms**; heap 50.7 MiB | Encode: 1.08 s; heap 66.4 MiB<br>Decode: 766 ms; heap 50.7 MiB | Encode: -<br>Decode: - | Encode: -<br>Decode: - | Encode: -<br>Decode: - |
 
 ![Public encode and decode times on Scalar WebAssembly on Apple M5 Pro (Node/V8)](assets/graphs/wasm-public.svg)
 
