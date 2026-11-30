@@ -16,6 +16,12 @@ pub(crate) fn encode(input: &[u8], output: &mut [u8]) -> Result<usize, BufferToo
         _ => {}
     }
     let (zeros, x) = crate::encode::split_zeros(input);
+    encode_parts(zeros, x, output)
+}
+
+#[inline(always)]
+#[cfg(feature = "alloc")]
+fn encode_parts(zeros: usize, x: &[u8], output: &mut [u8]) -> Result<usize, BufferTooSmall> {
     match encode_backend(x.len()) {
         EncodeBackend::Batched => crate::encode::batched::encode_parts(zeros, x, output),
         #[cfg(not(feature = "cache"))]
@@ -28,6 +34,37 @@ pub(crate) fn encode(input: &[u8], output: &mut [u8]) -> Result<usize, BufferToo
         EncodeBackend::Matrix => crate::encode::matrix::entry::encode(zeros, x, output),
         EncodeBackend::Ntt => crate::ntt::encode(zeros, x, output),
     }
+}
+
+#[inline]
+#[cfg(feature = "alloc")]
+pub(crate) fn encode_vec(input: &[u8]) -> Vec<u8> {
+    if input.is_empty() {
+        return Vec::new();
+    }
+    encode_vec_nonempty(input)
+}
+
+#[cfg(feature = "alloc")]
+fn encode_vec_nonempty(input: &[u8]) -> Vec<u8> {
+    debug_assert!(!input.is_empty());
+    let (zeros, x) = crate::encode::split_zeros(input);
+    if x.is_empty() {
+        return vec![b'1'; zeros];
+    }
+    // Leading zeros take one character each; `max_encoded_len(x.len())` bounds only the
+    // significant tail (and for 32/64-byte inputs, `zeros + max_encoded_len(x.len()) >= N`
+    // because `max_encoded_len(len) >= len`).
+    let mut output = vec![0; zeros.saturating_add(crate::encode::max_encoded_len(x.len()))];
+    let len = match input.len() {
+        32 => crate::encode::matrix::fixed::encode_32(input.try_into().unwrap(), &mut output),
+        64 => crate::encode::matrix::fixed::encode_64(input.try_into().unwrap(), &mut output),
+        1..22 => crate::encode::batched::encode_parts(zeros, x, &mut output),
+        _ => encode_parts(zeros, x, &mut output),
+    }
+    .expect("zeros + max_encoded_len(x.len()) bounds the result");
+    output.truncate(len);
+    output
 }
 
 /// Backend for `bytes` significant input bytes. Shared by plain and checked encoding.
