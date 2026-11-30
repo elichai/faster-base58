@@ -571,7 +571,7 @@ the campaigns and leave the stored inputs out of `MINIMIZED`, in every build tha
 | --- | --- | --- | --- | --- |
 | [cache-cargo-sources.yml](.github/workflows/cache-cargo-sources.yml) | `warm` | Push to `main` | x86-64 and arm64 Linux | Fetches the sources of all three lockfiles and saves them in the Actions cache |
 | [miri-nextest-benchmark.yml](.github/workflows/miri-nextest-benchmark.yml) | `stock_miri` | Dispatch | x86-64 Linux | Times selected stock-Miri groups under `cargo miri test` and Nextest with two and four workers |
-| [release-plz.yml](.github/workflows/release-plz.yml) | `release-plz-pr` | Push to `main`; dispatch | x86-64 Linux | Opens or updates the release pull request with `release-plz release-pr` |
+| [release-plz.yml](.github/workflows/release-plz.yml) | `release-plz-pr` | Push to `main`; dispatch | x86-64 Linux | Opens or updates the release pull request with `release-plz release-pr` and syncs the standalone `fuzz/Cargo.lock` and `tools/resource-profile/Cargo.lock` files |
 
 Other jobs restore the source cache with the
 [cache-cargo-sources](.github/actions/cache-cargo-sources/action.yml) action.
@@ -590,8 +590,11 @@ with `nextest run -j2` and `nextest run -j4` in place of `test`. The
 read the result.
 
 `release-plz-pr` writes to GitHub with the repository token; it has no local
-command. [release-plz.toml](release-plz.toml) enables semver checks. Pull requests
-that this token opens do not start CI; close and reopen them to run the checks.
+command. [release-plz.toml](release-plz.toml) enables semver checks. After
+`release-plz release-pr` updates the release branch, the workflow refreshes the
+standalone `fuzz/Cargo.lock` and `tools/resource-profile/Cargo.lock` entries for
+`faster-base58` so `--locked` CI jobs stay green. Pull requests that this token
+opens do not start CI; close and reopen them to run the checks.
 
 ## Repository scripts
 
