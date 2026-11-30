@@ -13,7 +13,7 @@
 
 use super::crt::GARNER;
 use super::portable::{self, L1_BLOCK, inv_idx, reduces_x};
-use super::tables::{PRIMES, Prime, S};
+use super::tables::{PRIMES, Prime, S, Twiddles};
 
 /// [`super::Kernels`] with the transforms and pointwise products written here, the rest
 /// from [`super::x86::avx512_with`], when this CPU has AVX-512F.
@@ -75,6 +75,32 @@ trait V16: Copy {
     fn min_u32(self, b: Self) -> Self;
     /// Blend lanes from `self` (where bit `i` of `MASK` is 0) and `b` (where bit `i` is 1).
     fn mask_blend<const MASK: u16>(self, b: Self) -> Self;
+    /// Maps `(-q, q)` to `[-h, h]` where `h = q / 2` and `neg_h = -h`.
+    fn balance(self, q: Self, h: Self, neg_h: Self) -> Self;
+    /// Out-of-line factored-chunk forward loop holding the 16 KiB `local` twiddle buffer
+    /// off the hot [`forward_v`] stack frame.
+    unsafe fn forward_factored_chunks(
+        a: &mut [i32],
+        start_k: usize,
+        h: usize,
+        base: usize,
+        stage: u32,
+        p: Prime,
+        tw: &Twiddles,
+    ) where
+        Self: Sized;
+    /// Out-of-line factored-chunk inverse loop holding the 16 KiB `local` twiddle buffer
+    /// off the hot [`inverse_v`] stack frame.
+    unsafe fn inverse_factored_chunks(
+        a: &mut [i32],
+        start_k: usize,
+        chunk_size: usize,
+        top_base: usize,
+        shift16: u32,
+        p: Prime,
+        tw: &Twiddles,
+    ) where
+        Self: Sized;
 }
 
 /// Two vectors as one, each operation applied to each in turn, so that code on them lists
@@ -188,6 +214,35 @@ impl<V: V16> V16 for [V; 2] {
             self[0].mask_blend::<MASK>(b[0]),
             self[1].mask_blend::<MASK>(b[1]),
         ]
+    }
+    #[inline(always)]
+    fn balance(self, q: Self, h: Self, neg_h: Self) -> Self {
+        [
+            self[0].balance(q[0], h[0], neg_h[0]),
+            self[1].balance(q[1], h[1], neg_h[1]),
+        ]
+    }
+    unsafe fn forward_factored_chunks(
+        _a: &mut [i32],
+        _start_k: usize,
+        _h: usize,
+        _base: usize,
+        _stage: u32,
+        _p: Prime,
+        _tw: &Twiddles,
+    ) {
+        unreachable!("factored chunk loops dispatch on V, not [V; 2]")
+    }
+    unsafe fn inverse_factored_chunks(
+        _a: &mut [i32],
+        _start_k: usize,
+        _chunk_size: usize,
+        _top_base: usize,
+        _shift16: u32,
+        _p: Prime,
+        _tw: &Twiddles,
+    ) {
+        unreachable!("factored chunk loops dispatch on V, not [V; 2]")
     }
 }
 
@@ -1079,21 +1134,189 @@ unsafe fn forward_stage_dispatch_v<V: V16, const ALL_TWIDDLES: bool>(
     }
 }
 
+/// Materializes chunk-local twiddles `local[(1 << s) + b] = zeta[(g << s) + b]` into
+/// `local[1..L1_BLOCK]` for chunk base `g >= 1`.
+///
+/// Safety: `V` values may be created.
+#[inline(always)]
+unsafe fn fill_chunk_twiddles_v<V: V16>(
+    local: &mut [i32; L1_BLOCK],
+    tw: &Twiddles,
+    g: usize,
+    p: Prime,
+    c: &Consts<V>,
+    c2: &Consts<[V; 2]>,
+) {
+    let lo = tw.lo();
+    let lp = lo.as_ptr();
+    let dp = local.as_mut_ptr();
+    // SAFETY: caller permits V creation.
+    let (h, neg_h) = unsafe { (V::splat(p.q / 2), V::splat(-(p.q / 2))) };
+    let (h2, neg_h2) = ([h, h], [neg_h, neg_h]);
+    let mut s = 0u32;
+    let mut m = 1usize;
+    while m < L1_BLOCK {
+        let base = g << s;
+        if base + m <= lo.len() {
+            // SAFETY: `base + m <= lo.len()`, `2 * m <= L1_BLOCK`, and buffers are disjoint.
+            unsafe { core::ptr::copy_nonoverlapping(lp.add(base), dp.add(m), m) };
+        } else {
+            let f = tw.get(base, p);
+            let fq = p.wq(f);
+            if m < 16 {
+                let mut i = 0;
+                while i < m {
+                    // SAFETY: `i < m <= lo.len()` and `m + i < L1_BLOCK`.
+                    unsafe { *dp.add(m + i) = p.balance(p.mont(*lp.add(i), f, fq)) };
+                    i += 1;
+                }
+            } else if m == 16 {
+                // SAFETY: `m == 16 <= lo.len()`, `m + 16 <= L1_BLOCK`, and caller permits V.
+                unsafe {
+                    let (fv, fqv) = (V::splat(f), V::splat(fq));
+                    let w = V::load(lp);
+                    mont_paired(w, fv, fqv, c.q)
+                        .balance(c.q, h, neg_h)
+                        .store(dp.add(m));
+                }
+            } else {
+                // SAFETY: caller permits V creation.
+                let (fv, fqv) = unsafe { (<[V; 2]>::splat(f), <[V; 2]>::splat(fq)) };
+                let mut i = 0;
+                while i < m {
+                    // SAFETY: `i + 32 <= m <= lo.len()` and `m + i + 32 <= L1_BLOCK`.
+                    unsafe {
+                        let w = <[V; 2]>::load(lp.add(i));
+                        mont_paired(w, fv, fqv, c2.q)
+                            .balance(c2.q, h2, neg_h2)
+                            .store(dp.add(m + i));
+                    }
+                    i += 32;
+                }
+            }
+        }
+        s += 1;
+        m *= 2;
+    }
+}
+
+/// Runs all inner forward stages (`ch = chunk.len() / 2` down to `1`) on one L1-sized chunk.
+///
+/// Safety: `V` values may be created.
+#[inline(always)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "inlined chunk forward helper passes preloaded constants and permutation tables"
+)]
+unsafe fn forward_chunk_v<V: V16, const ALL_TWIDDLES: bool>(
+    chunk: &mut [i32],
+    h: usize,
+    cbase: usize,
+    stage: u32,
+    p: Prime,
+    zeta: &[i32],
+    reg: &Regroups<V>,
+    reg2: &Regroups<[V; 2]>,
+    perms: &FwdPerms<V>,
+    perms2: &FwdPerms<[V; 2]>,
+    c: &Consts<V>,
+    c2: &Consts<[V; 2]>,
+) {
+    let chunk_size = chunk.len();
+    let zp = zeta.as_ptr();
+    let mut ch = h;
+    let mut cstage = stage;
+    let mut cbase = cbase;
+    while ch >= 64 {
+        // SAFETY: caller permits V creation; `ch >= 64`.
+        unsafe { forward4_dispatch_v::<V, ALL_TWIDDLES>(chunk, ch, cbase, cstage, p, zeta, c, c2) };
+        cstage += 2;
+        ch /= 4;
+        cbase *= 4;
+    }
+    if ch == 32 {
+        // SAFETY: caller permits V creation; `ch == 32`.
+        unsafe {
+            forward_stage_dispatch_v::<V, ALL_TWIDDLES>(chunk, ch, cbase, cstage, p, zeta, c2)
+        };
+        cstage += 1;
+        cbase *= 2;
+    }
+    let rx16 = reduces_x(cstage);
+    let pa = chunk.as_mut_ptr();
+    let n32 = chunk_size / 32;
+    let mut bi = 0;
+    if !ALL_TWIDDLES {
+        // SAFETY: `chunk_size >= 32` and caller permits V creation.
+        unsafe {
+            if rx16 {
+                forward32::<V, true, true, false>(pa, 0, p, zp, reg, perms, c);
+            } else {
+                forward32::<V, true, false, true>(pa, 0, p, zp, reg, perms, c);
+            }
+        }
+        bi = 1;
+        if bi < n32 {
+            // Keep the remaining non-zero blocks aligned in pairs of 2.
+            // SAFETY: `bi * 32 + 32 <= chunk_size` and caller permits V creation.
+            unsafe {
+                if rx16 {
+                    forward32::<V, false, true, false>(pa.add(32), cbase + 1, p, zp, reg, perms, c);
+                } else {
+                    forward32::<V, false, false, true>(pa.add(32), cbase + 1, p, zp, reg, perms, c);
+                }
+            }
+            bi = 2;
+        }
+    }
+    if rx16 {
+        while bi + 1 < n32 {
+            let b16 = cbase + bi;
+            // SAFETY: `(bi + 2) * 32 <= chunk_size` and caller permits V creation.
+            unsafe {
+                forward32_pair::<V, true, false>(pa.add(bi * 32), b16, p, zp, reg2, perms2, c2);
+            }
+            bi += 2;
+        }
+    } else {
+        while bi + 1 < n32 {
+            let b16 = cbase + bi;
+            // SAFETY: `(bi + 2) * 32 <= chunk_size` and caller permits V creation.
+            unsafe {
+                forward32_pair::<V, false, true>(pa.add(bi * 32), b16, p, zp, reg2, perms2, c2);
+            }
+            bi += 2;
+        }
+    }
+    if bi < n32 {
+        let b16 = cbase + bi;
+        // SAFETY: `bi * 32 + 32 <= chunk_size` and caller permits V creation.
+        unsafe {
+            if rx16 {
+                forward32::<V, false, true, false>(pa.add(bi * 32), b16, p, zp, reg, perms, c);
+            } else {
+                forward32::<V, false, false, true>(pa.add(bi * 32), b16, p, zp, reg, perms, c);
+            }
+        }
+    }
+}
+
 /// [`portable::forward`] / [`portable::forward_nega`] on `V16`, with L1 cache blocking.
 ///
 /// Safety: `V` values may be created.
 #[inline(always)]
-unsafe fn forward_v<V: V16, const NEGA: bool>(a: &mut [i32], p: Prime, zeta: &[i32]) {
+unsafe fn forward_v<V: V16, const NEGA: bool>(a: &mut [i32], p: Prime, tw: &Twiddles) {
     let n = a.len();
     let need = if NEGA { n } else { n / 2 };
-    assert!(n.is_power_of_two() && zeta.len() >= need);
+    assert!(n.is_power_of_two() && tw.len() >= need);
     if n < 32 {
         if NEGA {
-            return portable::forward_nega(a, p, zeta);
+            return portable::forward_nega(a, p, tw);
         } else {
-            return portable::forward(a, p, zeta);
+            return portable::forward(a, p, tw);
         }
     }
+    let lo = tw.lo();
     // SAFETY: the caller permits V creation.
     let c = unsafe { Consts::<V>::new(p) };
     // SAFETY: the caller permits V creation.
@@ -1106,7 +1329,6 @@ unsafe fn forward_v<V: V16, const NEGA: bool>(a: &mut [i32], p: Prime, zeta: &[i
     let perms = unsafe { FwdPerms::<V>::new() };
     // SAFETY: the caller permits V creation.
     let perms2 = unsafe { FwdPerms::<[V; 2]>::new() };
-    let zp = zeta.as_ptr();
     let mut stage = 0u32;
     let mut h = n / 2;
     let mut base = usize::from(NEGA);
@@ -1114,13 +1336,13 @@ unsafe fn forward_v<V: V16, const NEGA: bool>(a: &mut [i32], p: Prime, zeta: &[i
         if h > L1_BLOCK {
             // Both `h` and `h / 2` stay above `L1_BLOCK`.
             // SAFETY: the caller permits V creation; `h > L1_BLOCK >= 64`.
-            unsafe { forward4_dispatch_v::<V, NEGA>(a, h, base, stage, p, zeta, &c, &c2) };
+            unsafe { forward4_dispatch_v::<V, NEGA>(a, h, base, stage, p, lo, &c, &c2) };
             stage += 2;
             h /= 4;
             base *= 4;
         } else {
             // SAFETY: the caller permits V creation; `2 * h > L1_BLOCK` implies `h >= 32`.
-            unsafe { forward_stage_dispatch_v::<V, NEGA>(a, h, base, stage, p, zeta, &c2) };
+            unsafe { forward_stage_dispatch_v::<V, NEGA>(a, h, base, stage, p, lo, &c2) };
             stage += 1;
             h /= 2;
             base *= 2;
@@ -1128,141 +1350,86 @@ unsafe fn forward_v<V: V16, const NEGA: bool>(a: &mut [i32], p: Prime, zeta: &[i
     }
     let chunk_size = 2 * h;
     let num_chunks = n / chunk_size;
-    let mut k = 0;
+    let start_k = if !NEGA {
+        let chunk = &mut a[..chunk_size];
+        // SAFETY: caller permits V creation; chunk 0 uses `lo[0..chunk_size/2]` which
+        // always fits in `lo` (`chunk_size <= L1_BLOCK <= 2 * FACTOR_LO_LEN`).
+        unsafe {
+            forward_chunk_v::<V, false>(
+                chunk, h, base, stage, p, lo, &reg, &reg2, &perms, &perms2, &c, &c2,
+            );
+        }
+        1
+    } else {
+        0
+    };
+    if need <= lo.len() {
+        let mut k = start_k;
+        while k < num_chunks {
+            let chunk = &mut a[k * chunk_size..(k + 1) * chunk_size];
+            let g = base + k;
+            // SAFETY: caller permits V creation.
+            unsafe {
+                forward_chunk_v::<V, true>(
+                    chunk, h, g, stage, p, lo, &reg, &reg2, &perms, &perms2, &c, &c2,
+                );
+            }
+            k += 1;
+        }
+    } else {
+        // SAFETY: caller permits V creation; `chunk_size == L1_BLOCK`, all remaining
+        // chunks have `g >= 1` (`ALL_TWIDDLES == true`).
+        unsafe { V::forward_factored_chunks(a, start_k, h, base, stage, p, tw) };
+    }
+}
+
+/// Shared body for [`V16::forward_factored_chunks`]: keeps the 16 KiB `local` twiddle
+/// buffer out of [`forward_v`]'s stack frame and avoids duplicating `forward_chunk_v`.
+///
+/// Safety: `V` values may be created; `2 * h == L1_BLOCK`, all chunks from `start_k`
+/// have `base + k >= 1`.
+#[inline(always)]
+unsafe fn forward_factored_chunks_v<V: V16>(
+    a: &mut [i32],
+    start_k: usize,
+    h: usize,
+    base: usize,
+    stage: u32,
+    p: Prime,
+    tw: &Twiddles,
+) {
+    let lo = tw.lo();
+    let chunk_size = 2 * h;
+    let num_chunks = a.len() / chunk_size;
+    let shift1 = h.trailing_zeros();
+    // SAFETY: the caller permits V creation.
+    let c = unsafe { Consts::<V>::new(p) };
+    // SAFETY: the caller permits V creation.
+    let c2 = unsafe { Consts::<[V; 2]>::new(p) };
+    // SAFETY: the caller permits V creation.
+    let reg = unsafe { Regroups::<V>::new(&FORWARD) };
+    // SAFETY: the caller permits V creation.
+    let reg2 = unsafe { Regroups::<[V; 2]>::new(&FORWARD) };
+    // SAFETY: the caller permits V creation.
+    let perms = unsafe { FwdPerms::<V>::new() };
+    // SAFETY: the caller permits V creation.
+    let perms2 = unsafe { FwdPerms::<[V; 2]>::new() };
+    let mut local = [0i32; L1_BLOCK];
+    let mut k = start_k;
     while k < num_chunks {
         let chunk = &mut a[k * chunk_size..(k + 1) * chunk_size];
-        let mut ch = h;
-        let mut cstage = stage;
-        let mut cbase = base + k;
-        while ch >= 64 {
-            // SAFETY: the caller permits V creation; `ch >= 64`.
-            unsafe {
-                if !NEGA && k == 0 {
-                    forward4_dispatch_v::<V, false>(chunk, ch, cbase, cstage, p, zeta, &c, &c2);
-                } else {
-                    forward4_dispatch_v::<V, true>(chunk, ch, cbase, cstage, p, zeta, &c, &c2);
-                }
-            }
-            cstage += 2;
-            ch /= 4;
-            cbase *= 4;
-        }
-        if ch == 32 {
-            // SAFETY: the caller permits V creation; `ch == 32`.
-            unsafe {
-                if !NEGA && k == 0 {
-                    forward_stage_dispatch_v::<V, false>(chunk, ch, cbase, cstage, p, zeta, &c2);
-                } else {
-                    forward_stage_dispatch_v::<V, true>(chunk, ch, cbase, cstage, p, zeta, &c2);
-                }
-            }
-            cstage += 1;
-            cbase *= 2;
-        }
-        let rx16 = reduces_x(cstage);
-        let pa = chunk.as_mut_ptr();
-        let n32 = chunk_size / 32;
-        let mut bi = 0;
-        if !NEGA && k == 0 {
-            // SAFETY: `chunk_size >= 32` and caller permits V creation.
-            unsafe {
-                if rx16 {
-                    forward32::<V, true, true, false>(pa, 0, p, zp, &reg, &perms, &c);
-                } else {
-                    forward32::<V, true, false, true>(pa, 0, p, zp, &reg, &perms, &c);
-                }
-            }
-            bi = 1;
-            if bi < n32 {
-                // Keep the remaining non-zero blocks aligned in pairs of 2.
-                // SAFETY: `bi * 32 + 32 <= chunk_size` and caller permits V creation.
-                unsafe {
-                    if rx16 {
-                        forward32::<V, false, true, false>(
-                            pa.add(32),
-                            cbase + 1,
-                            p,
-                            zp,
-                            &reg,
-                            &perms,
-                            &c,
-                        );
-                    } else {
-                        forward32::<V, false, false, true>(
-                            pa.add(32),
-                            cbase + 1,
-                            p,
-                            zp,
-                            &reg,
-                            &perms,
-                            &c,
-                        );
-                    }
-                }
-                bi = 2;
-            }
-        }
-        if rx16 {
-            while bi + 1 < n32 {
-                let b16 = cbase + bi;
-                // SAFETY: `(bi + 2) * 32 <= chunk_size` and caller permits V creation.
-                unsafe {
-                    forward32_pair::<V, true, false>(
-                        pa.add(bi * 32),
-                        b16,
-                        p,
-                        zp,
-                        &reg2,
-                        &perms2,
-                        &c2,
-                    );
-                }
-                bi += 2;
-            }
-        } else {
-            while bi + 1 < n32 {
-                let b16 = cbase + bi;
-                // SAFETY: `(bi + 2) * 32 <= chunk_size` and caller permits V creation.
-                unsafe {
-                    forward32_pair::<V, false, true>(
-                        pa.add(bi * 32),
-                        b16,
-                        p,
-                        zp,
-                        &reg2,
-                        &perms2,
-                        &c2,
-                    );
-                }
-                bi += 2;
-            }
-        }
-        if bi < n32 {
-            let b16 = cbase + bi;
-            // SAFETY: `bi * 32 + 32 <= chunk_size` and caller permits V creation.
-            unsafe {
-                if rx16 {
-                    forward32::<V, false, true, false>(
-                        pa.add(bi * 32),
-                        b16,
-                        p,
-                        zp,
-                        &reg,
-                        &perms,
-                        &c,
-                    );
-                } else {
-                    forward32::<V, false, false, true>(
-                        pa.add(bi * 32),
-                        b16,
-                        p,
-                        zp,
-                        &reg,
-                        &perms,
-                        &c,
-                    );
-                }
-            }
+        let g = base + k;
+        // SAFETY: caller permits V creation.
+        unsafe {
+            let (g_eff, zeta) = if ((g + 1) << shift1) <= lo.len() {
+                (g, lo)
+            } else {
+                fill_chunk_twiddles_v::<V>(&mut local, tw, g, p, &c, &c2);
+                (1, &local[..])
+            };
+            forward_chunk_v::<V, true>(
+                chunk, h, g_eff, stage, p, zeta, &reg, &reg2, &perms, &perms2, &c, &c2,
+            );
         }
         k += 1;
     }
@@ -1416,21 +1583,87 @@ unsafe fn inverse_stage_v<V: V16, const ALL_TWIDDLES: bool>(
     }
 }
 
+/// Runs all inner inverse stages (`h = 1` up to `chunk.len() / 2`) on one L1-sized chunk.
+///
+/// Safety: `V` values may be created.
+#[inline(always)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "inlined chunk inverse helper passes preloaded constants and permutation tables"
+)]
+unsafe fn inverse_chunk_v<V: V16, const ALL_TWIDDLES: bool>(
+    chunk: &mut [i32],
+    top_g: usize,
+    shift16: u32,
+    p: Prime,
+    zeta: &[i32],
+    reg: &Regroups<V>,
+    reg2: &Regroups<[V; 2]>,
+    perms: &InvPerms<V>,
+    perms2: &InvPerms<[V; 2]>,
+    c: &Consts<V>,
+    c2: &Consts<[V; 2]>,
+) {
+    let chunk_size = chunk.len();
+    let zp = zeta.as_ptr();
+    let base16 = top_g << shift16;
+    let pa = chunk.as_mut_ptr();
+    let n32 = chunk_size / 32;
+    let mut bi = 0;
+    if !ALL_TWIDDLES {
+        // SAFETY: `chunk_size >= 32` and caller permits V creation.
+        unsafe { inverse32::<V, true>(pa, 0, p, zeta, reg, perms, c) };
+        bi = 1;
+        if bi < n32 {
+            // SAFETY: `bi * 32 + 32 <= chunk_size` and caller permits V creation.
+            unsafe { inverse32::<V, false>(pa.add(32), base16 + 1, p, zeta, reg, perms, c) };
+            bi = 2;
+        }
+    }
+    while bi + 1 < n32 {
+        let b16 = base16 + bi;
+        // SAFETY: `(bi + 2) * 32 <= chunk_size`, `b16 >= 1`, and caller permits V creation.
+        unsafe { inverse32_pair(pa.add(bi * 32), b16, p, zp, reg2, perms2, c2) };
+        bi += 2;
+    }
+    if bi < n32 {
+        let b16 = base16 + bi;
+        // SAFETY: `bi * 32 + 32 <= chunk_size` and caller permits V creation.
+        unsafe { inverse32::<V, false>(pa.add(bi * 32), b16, p, zeta, reg, perms, c) };
+    }
+    let mut h = 32usize;
+    let mut shift = shift16;
+    while 4 * h <= chunk_size {
+        shift -= 2;
+        let base_outer = top_g << shift;
+        // SAFETY: the caller permits V creation; `h >= 32` and `4 * h <= chunk_size`.
+        unsafe { inverse4_v::<V, ALL_TWIDDLES>(chunk, h, base_outer, p, zeta, c, c2) };
+        h *= 4;
+    }
+    if h < chunk_size {
+        shift -= 1;
+        let cbase = top_g << shift;
+        // SAFETY: the caller permits V creation; `h >= 32`.
+        unsafe { inverse_stage_v::<V, ALL_TWIDDLES>(chunk, h, cbase, p, zeta, c2) };
+    }
+}
+
 /// [`portable::inverse`] / [`portable::inverse_nega`] on `V16`, with L1 cache blocking.
 ///
 /// Safety: `V` values may be created.
 #[inline(always)]
-unsafe fn inverse_v<V: V16, const NEGA: bool>(a: &mut [i32], p: Prime, zeta: &[i32]) {
+unsafe fn inverse_v<V: V16, const NEGA: bool>(a: &mut [i32], p: Prime, tw: &Twiddles) {
     let n = a.len();
     let need = if NEGA { n } else { n / 2 };
-    assert!(n.is_power_of_two() && zeta.len() >= need);
+    assert!(n.is_power_of_two() && tw.len() >= need);
     if n < 32 {
         if NEGA {
-            return portable::inverse_nega(a, p, zeta);
+            return portable::inverse_nega(a, p, tw);
         } else {
-            return portable::inverse(a, p, zeta);
+            return portable::inverse(a, p, tw);
         }
     }
+    let lo = tw.lo();
     // SAFETY: the caller permits V creation.
     let c = unsafe { Consts::<V>::new(p) };
     // SAFETY: the caller permits V creation.
@@ -1443,81 +1676,104 @@ unsafe fn inverse_v<V: V16, const NEGA: bool>(a: &mut [i32], p: Prime, zeta: &[i
     let perms = unsafe { InvPerms::<V>::new() };
     // SAFETY: the caller permits V creation.
     let perms2 = unsafe { InvPerms::<[V; 2]>::new() };
-    let zp = zeta.as_ptr();
     let chunk_size = n.min(L1_BLOCK);
     let top_blocks = n / chunk_size;
     let top_base = if NEGA { top_blocks } else { 0 };
     let shift16 = (chunk_size / 32).trailing_zeros();
-    let mut k = 0;
-    while k < top_blocks {
-        let chunk = &mut a[k * chunk_size..(k + 1) * chunk_size];
-        let base16 = (top_base + k) << shift16;
-        let pa = chunk.as_mut_ptr();
-        let n32 = chunk_size / 32;
-        let mut bi = 0;
-        if !NEGA && k == 0 {
-            // SAFETY: `chunk_size >= 32` and caller permits V creation.
-            unsafe { inverse32::<V, true>(pa, 0, p, zeta, &reg, &perms, &c) };
-            bi = 1;
-            if bi < n32 {
-                // SAFETY: `bi * 32 + 32 <= chunk_size` and caller permits V creation.
-                unsafe { inverse32::<V, false>(pa.add(32), base16 + 1, p, zeta, &reg, &perms, &c) };
-                bi = 2;
-            }
+    let start_k = if !NEGA {
+        let chunk = &mut a[..chunk_size];
+        // SAFETY: caller permits V creation; chunk 0 uses `lo[0..chunk_size/2]`.
+        unsafe {
+            inverse_chunk_v::<V, false>(
+                chunk, top_base, shift16, p, lo, &reg, &reg2, &perms, &perms2, &c, &c2,
+            );
         }
-        while bi + 1 < n32 {
-            let b16 = base16 + bi;
-            // SAFETY: `(bi + 2) * 32 <= chunk_size`, `b16 >= 1`, and caller permits V creation.
-            unsafe { inverse32_pair(pa.add(bi * 32), b16, p, zp, &reg2, &perms2, &c2) };
-            bi += 2;
-        }
-        if bi < n32 {
-            let b16 = base16 + bi;
-            // SAFETY: `bi * 32 + 32 <= chunk_size` and caller permits V creation.
-            unsafe { inverse32::<V, false>(pa.add(bi * 32), b16, p, zeta, &reg, &perms, &c) };
-        }
-        let mut h = 32usize;
-        let mut shift = shift16;
-        while 4 * h <= chunk_size {
-            shift -= 2;
-            let base_outer = (top_base + k) << shift;
-            // SAFETY: the caller permits V creation; `h >= 32` and `4 * h <= chunk_size`.
+        1
+    } else {
+        0
+    };
+    if need <= lo.len() {
+        let mut k = start_k;
+        while k < top_blocks {
+            let chunk = &mut a[k * chunk_size..(k + 1) * chunk_size];
+            let g = top_base + k;
+            // SAFETY: caller permits V creation.
             unsafe {
-                if !NEGA && k == 0 {
-                    inverse4_v::<V, false>(chunk, h, base_outer, p, zeta, &c, &c2);
-                } else {
-                    inverse4_v::<V, true>(chunk, h, base_outer, p, zeta, &c, &c2);
-                }
+                inverse_chunk_v::<V, true>(
+                    chunk, g, shift16, p, lo, &reg, &reg2, &perms, &perms2, &c, &c2,
+                );
             }
-            h *= 4;
+            k += 1;
         }
-        if h < chunk_size {
-            shift -= 1;
-            let cbase = (top_base + k) << shift;
-            // SAFETY: the caller permits V creation; `h >= 32`.
-            unsafe {
-                if !NEGA && k == 0 {
-                    inverse_stage_v::<V, false>(chunk, h, cbase, p, zeta, &c2);
-                } else {
-                    inverse_stage_v::<V, true>(chunk, h, cbase, p, zeta, &c2);
-                }
-            }
-        }
-        k += 1;
+    } else {
+        // SAFETY: caller permits V creation; `chunk_size == L1_BLOCK`, all remaining
+        // chunks have `top_base + k >= 1`.
+        unsafe { V::inverse_factored_chunks(a, start_k, chunk_size, top_base, shift16, p, tw) };
     }
     let mut h = chunk_size;
     let mut blocks = n / (2 * h);
     while 4 * h <= n {
         let base_outer = if NEGA { blocks / 2 } else { 0 };
         // SAFETY: the caller permits V creation; `h >= L1_BLOCK >= 32` and `4 * h <= n`.
-        unsafe { inverse4_v::<V, NEGA>(a, h, base_outer, p, zeta, &c, &c2) };
+        unsafe { inverse4_v::<V, NEGA>(a, h, base_outer, p, lo, &c, &c2) };
         h *= 4;
         blocks /= 4;
     }
     if h < n {
         let base = if NEGA { blocks } else { 0 };
         // SAFETY: the caller permits V creation; `h >= L1_BLOCK >= 32`.
-        unsafe { inverse_stage_v::<V, NEGA>(a, h, base, p, zeta, &c2) };
+        unsafe { inverse_stage_v::<V, NEGA>(a, h, base, p, lo, &c2) };
+    }
+}
+
+/// Shared body for [`V16::inverse_factored_chunks`]: keeps the 16 KiB `local` twiddle
+/// buffer out of [`inverse_v`]'s stack frame and avoids duplicating `inverse_chunk_v`.
+///
+/// Safety: `V` values may be created; `chunk_size == L1_BLOCK`, all chunks from `start_k`
+/// have `top_base + k >= 1`.
+#[inline(always)]
+unsafe fn inverse_factored_chunks_v<V: V16>(
+    a: &mut [i32],
+    start_k: usize,
+    chunk_size: usize,
+    top_base: usize,
+    shift16: u32,
+    p: Prime,
+    tw: &Twiddles,
+) {
+    let lo = tw.lo();
+    let top_blocks = a.len() / chunk_size;
+    let shift1 = (chunk_size / 2).trailing_zeros();
+    // SAFETY: the caller permits V creation.
+    let c = unsafe { Consts::<V>::new(p) };
+    // SAFETY: the caller permits V creation.
+    let c2 = unsafe { Consts::<[V; 2]>::new(p) };
+    // SAFETY: the caller permits V creation.
+    let reg = unsafe { Regroups::<V>::new(&INVERSE) };
+    // SAFETY: the caller permits V creation.
+    let reg2 = unsafe { Regroups::<[V; 2]>::new(&INVERSE) };
+    // SAFETY: the caller permits V creation.
+    let perms = unsafe { InvPerms::<V>::new() };
+    // SAFETY: the caller permits V creation.
+    let perms2 = unsafe { InvPerms::<[V; 2]>::new() };
+    let mut local = [0i32; L1_BLOCK];
+    let mut k = start_k;
+    while k < top_blocks {
+        let chunk = &mut a[k * chunk_size..(k + 1) * chunk_size];
+        let g = top_base + k;
+        // SAFETY: caller permits V creation.
+        unsafe {
+            let (g_eff, zeta) = if ((g + 1) << shift1) <= lo.len() {
+                (g, lo)
+            } else {
+                fill_chunk_twiddles_v::<V>(&mut local, tw, inv_idx(g), p, &c, &c2);
+                (1, &local[..])
+            };
+            inverse_chunk_v::<V, true>(
+                chunk, g_eff, shift16, p, zeta, &reg, &reg2, &perms, &perms2, &c, &c2,
+            );
+        }
+        k += 1;
     }
 }
 
@@ -1620,7 +1876,7 @@ pub(super) unsafe fn garner_two(r1: &mut [i32], r2: &mut [i32]) {
 /// The kernels on `__m512i`.
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 mod z {
-    use super::{Prime, V16};
+    use super::{Prime, Twiddles, V16};
     use core::arch::x86_64::*;
 
     // Safety (each): the CPU has AVX-512F.
@@ -1632,27 +1888,27 @@ mod z {
     }
 
     #[target_feature(enable = "avx512f")]
-    pub(super) unsafe fn forward(a: &mut [i32], p: Prime, zeta: &[i32]) {
+    pub(super) unsafe fn forward(a: &mut [i32], p: Prime, tw: &Twiddles) {
         // SAFETY: this function requires AVX-512F, so Z values may be created.
-        unsafe { super::forward_v::<Z, false>(a, p, zeta) }
+        unsafe { super::forward_v::<Z, false>(a, p, tw) }
     }
 
     #[target_feature(enable = "avx512f")]
-    pub(super) unsafe fn forward_nega(a: &mut [i32], p: Prime, zeta: &[i32]) {
+    pub(super) unsafe fn forward_nega(a: &mut [i32], p: Prime, tw: &Twiddles) {
         // SAFETY: this function requires AVX-512F, so Z values may be created.
-        unsafe { super::forward_v::<Z, true>(a, p, zeta) }
+        unsafe { super::forward_v::<Z, true>(a, p, tw) }
     }
 
     #[target_feature(enable = "avx512f")]
-    pub(super) unsafe fn inverse(a: &mut [i32], p: Prime, zeta: &[i32]) {
+    pub(super) unsafe fn inverse(a: &mut [i32], p: Prime, tw: &Twiddles) {
         // SAFETY: this function requires AVX-512F, so Z values may be created.
-        unsafe { super::inverse_v::<Z, false>(a, p, zeta) }
+        unsafe { super::inverse_v::<Z, false>(a, p, tw) }
     }
 
     #[target_feature(enable = "avx512f")]
-    pub(super) unsafe fn inverse_nega(a: &mut [i32], p: Prime, zeta: &[i32]) {
+    pub(super) unsafe fn inverse_nega(a: &mut [i32], p: Prime, tw: &Twiddles) {
         // SAFETY: this function requires AVX-512F, so Z values may be created.
-        unsafe { super::inverse_v::<Z, true>(a, p, zeta) }
+        unsafe { super::inverse_v::<Z, true>(a, p, tw) }
     }
 
     #[target_feature(enable = "avx512f")]
@@ -1775,6 +2031,48 @@ mod z {
         fn mask_blend<const MASK: u16>(self, b: Self) -> Self {
             // SAFETY: holding Z proves AVX-512F support.
             Z(unsafe { _mm512_mask_blend_epi32(MASK, self.0, b.0) })
+        }
+        #[inline(always)]
+        fn balance(self, q: Self, h: Self, neg_h: Self) -> Self {
+            // SAFETY: holding Z proves AVX-512F support.
+            unsafe {
+                let gt = _mm512_cmpgt_epi32_mask(self.0, h.0);
+                let lt = _mm512_cmplt_epi32_mask(self.0, neg_h.0);
+                let x = _mm512_mask_sub_epi32(self.0, gt, self.0, q.0);
+                Z(_mm512_mask_add_epi32(x, lt, x, q.0))
+            }
+        }
+        #[inline(never)]
+        #[target_feature(enable = "avx512f")]
+        unsafe fn forward_factored_chunks(
+            a: &mut [i32],
+            start_k: usize,
+            h: usize,
+            base: usize,
+            stage: u32,
+            p: Prime,
+            tw: &Twiddles,
+        ) {
+            // SAFETY: this function requires AVX-512F, so Z values may be created.
+            unsafe { super::forward_factored_chunks_v::<Z>(a, start_k, h, base, stage, p, tw) }
+        }
+        #[inline(never)]
+        #[target_feature(enable = "avx512f")]
+        unsafe fn inverse_factored_chunks(
+            a: &mut [i32],
+            start_k: usize,
+            chunk_size: usize,
+            top_base: usize,
+            shift16: u32,
+            p: Prime,
+            tw: &Twiddles,
+        ) {
+            // SAFETY: this function requires AVX-512F, so Z values may be created.
+            unsafe {
+                super::inverse_factored_chunks_v::<Z>(
+                    a, start_k, chunk_size, top_base, shift16, p, tw,
+                )
+            }
         }
     }
 }
@@ -1911,6 +2209,44 @@ mod tests {
                 }
             }))
         }
+        fn balance(self, q: Self, h: Self, neg_h: Self) -> Self {
+            Emu(core::array::from_fn(|i| {
+                let x = self.0[i];
+                if x > h.0[i] {
+                    x.wrapping_sub(q.0[i])
+                } else if x < neg_h.0[i] {
+                    x.wrapping_add(q.0[i])
+                } else {
+                    x
+                }
+            }))
+        }
+        unsafe fn forward_factored_chunks(
+            a: &mut [i32],
+            start_k: usize,
+            h: usize,
+            base: usize,
+            stage: u32,
+            p: Prime,
+            tw: &Twiddles,
+        ) {
+            // SAFETY: Emu has no CPU requirements.
+            unsafe { forward_factored_chunks_v::<Emu>(a, start_k, h, base, stage, p, tw) }
+        }
+        unsafe fn inverse_factored_chunks(
+            a: &mut [i32],
+            start_k: usize,
+            chunk_size: usize,
+            top_base: usize,
+            shift16: u32,
+            p: Prime,
+            tw: &Twiddles,
+        ) {
+            // SAFETY: Emu has no CPU requirements.
+            unsafe {
+                inverse_factored_chunks_v::<Emu>(a, start_k, chunk_size, top_base, shift16, p, tw)
+            }
+        }
     }
 
     /// [`reduce`] and [`mont`] against [`Prime::reduce`] and [`Prime::mont`], on any
@@ -1985,8 +2321,8 @@ mod tests {
         }
     }
 
-    type Forward = unsafe fn(&mut [i32], Prime, &[i32]);
-    type Inverse = unsafe fn(&mut [i32], Prime, &[i32]);
+    type Forward = unsafe fn(&mut [i32], Prime, &Twiddles);
+    type Inverse = unsafe fn(&mut [i32], Prime, &Twiddles);
     type Pointwise = unsafe fn(&mut [i32], &[i32], Prime);
     type Square = unsafe fn(&mut [i32], Prime);
 
@@ -2003,7 +2339,6 @@ mod tests {
         let mut rng = Xoshiro256PlusPlus::seed_from_u64(43);
         let tables = Tables::new(17);
         for (p, tw) in PRIMES.into_iter().zip(&tables.tw) {
-            let zeta = tw.zeta();
             let m = p.q - 1;
             for log in 3..=16 {
                 let n = 1 << log;
@@ -2013,23 +2348,23 @@ mod tests {
                 for x in [x, ends, vec![m; n], vec![-m; n]] {
                     let (mut a, mut b) = (x.clone(), x.clone());
                     // SAFETY: matches_portable receives Emu or CPU-checked AVX-512F kernels.
-                    unsafe { forward(&mut a, p, zeta) };
-                    portable::forward(&mut b, p, zeta);
+                    unsafe { forward(&mut a, p, tw) };
+                    portable::forward(&mut b, p, tw);
                     assert!(a == b, "forward, n {n}");
                     let (mut a, mut b) = (x.clone(), x.clone());
                     // SAFETY: matches_portable receives Emu or CPU-checked AVX-512F kernels.
-                    unsafe { forward_nega(&mut a, p, zeta) };
-                    portable::forward_nega(&mut b, p, zeta);
+                    unsafe { forward_nega(&mut a, p, tw) };
+                    portable::forward_nega(&mut b, p, tw);
                     assert!(a == b, "forward_nega, n {n}");
                     let (mut a, mut b) = (x.clone(), x.clone());
-                    // SAFETY: the selected kernel supports this CPU; zeta serves n points.
-                    unsafe { inverse(&mut a, p, zeta) };
-                    portable::inverse(&mut b, p, zeta);
+                    // SAFETY: the selected kernel supports this CPU; tw serves n points.
+                    unsafe { inverse(&mut a, p, tw) };
+                    portable::inverse(&mut b, p, tw);
                     assert!(a == b, "inverse, n {n}");
                     let (mut a, mut b) = (x.clone(), x.clone());
-                    // SAFETY: the selected kernel supports this CPU; zeta serves 2n points.
-                    unsafe { inverse_nega(&mut a, p, zeta) };
-                    portable::inverse_nega(&mut b, p, zeta);
+                    // SAFETY: the selected kernel supports this CPU; tw serves 2n points.
+                    unsafe { inverse_nega(&mut a, p, tw) };
+                    portable::inverse_nega(&mut b, p, tw);
                     assert!(a == b, "inverse_nega, n {n}");
                     let (mut a, mut b) = (x.clone(), x.clone());
                     // SAFETY: the selected kernel supports this CPU; a and y have length n.

@@ -354,7 +354,7 @@ impl Arithmetic<'_, '_> {
         let (a, b_storage) = storage.split_at_mut(n);
         for ((f, p), tw) in [a, b_storage].into_iter().zip(PRIMES).zip(tw) {
             load(f, b);
-            (self.kernels.forward)(f, p, tw.zeta());
+            (self.kernels.forward)(f, p, tw);
         }
         let (a, b) = storage.split_at(n);
         [a, b]
@@ -415,7 +415,7 @@ impl Arithmetic<'_, '_> {
                     r.copy_from_slice(&f[..n]);
                 } else {
                     load(r, a);
-                    (self.kernels.forward)(r, p, tw.zeta());
+                    (self.kernels.forward)(r, p, tw);
                 }
                 if square {
                     (self.kernels.square)(r, p);
@@ -425,10 +425,10 @@ impl Arithmetic<'_, '_> {
                     (self.kernels.pointwise)(r, &f[..n], p);
                 } else {
                     load(tmp, b);
-                    (self.kernels.forward)(tmp, p, tw.zeta());
+                    (self.kernels.forward)(tmp, p, tw);
                     (self.kernels.pointwise)(r, tmp, p);
                 }
-                (self.kernels.inverse)(r, p, tw.zeta());
+                (self.kernels.inverse)(r, p, tw);
             }
             let (r1, r2) = r.split_at_mut(n);
             garner_two(

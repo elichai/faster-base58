@@ -10,7 +10,7 @@ use core::arch::wasm32::*;
 use super::Kernels;
 use super::crt::GARNER;
 use super::portable::{self, L1_BLOCK, inv_idx, reduces_x};
-use super::tables::{PRIMES, Prime, S};
+use super::tables::{PRIMES, Prime, S, Twiddles};
 
 /// The high halves of the four signed products `a[i] b[i]`, given as two `i64x2`.
 #[inline(always)]
@@ -42,6 +42,56 @@ fn reduce(x: v128, q: v128, v: v128) -> v128 {
 #[inline(always)]
 fn normalize(x: v128, q: v128) -> v128 {
     i32x4_add(x, v128_and(i32x4_shr(x, 31), q))
+}
+
+/// [`Prime::balance`] for values in `(-q, q)`.
+#[inline(always)]
+fn balance(x: v128, q: v128, h: v128, neg_h: v128) -> v128 {
+    let gt = i32x4_gt(x, h);
+    let lt = i32x4_lt(x, neg_h);
+    let x = i32x4_sub(x, v128_and(gt, q));
+    i32x4_add(x, v128_and(lt, q))
+}
+
+/// Materializes chunk-local twiddles `local[(1 << s) + b] = zeta[(g << s) + b]` into
+/// `local[1..L1_BLOCK]` for chunk base `g >= 1`.
+#[inline(always)]
+fn fill_chunk_twiddles(local: &mut [i32; L1_BLOCK], tw: &Twiddles, g: usize, p: Prime) {
+    let lo = tw.lo();
+    let (qv, _, _) = consts(p);
+    let (hv, neg_hv) = (i32x4_splat(p.q / 2), i32x4_splat(-(p.q / 2)));
+    let mut s = 0u32;
+    let mut m = 1usize;
+    while m < L1_BLOCK {
+        let base = g << s;
+        let dst = &mut local[m..2 * m];
+        if base + m <= lo.len() {
+            dst.copy_from_slice(&lo[base..base + m]);
+        } else {
+            let f = tw.get(base, p);
+            let fq = p.wq(f);
+            if m < 4 {
+                for (d, &w) in dst.iter_mut().zip(&lo[..m]) {
+                    *d = p.balance(p.mont(w, f, fq));
+                }
+            } else {
+                let (fv, fqv) = (i32x4_splat(f), i32x4_splat(fq));
+                let bc = [qv, fv];
+                let sp = lo.as_ptr();
+                let dp = dst.as_mut_ptr();
+                for i in (0..m).step_by(4) {
+                    let [qv, fv] = fresh(&bc);
+                    // SAFETY: `m` is a power of two >= 4 and `m <= lo.len()`, so `i + 4 <= m`.
+                    unsafe {
+                        let w = ld(sp.add(i));
+                        st(dp.add(i), balance(mont(w, fv, fqv, qv), qv, hv, neg_hv));
+                    }
+                }
+            }
+        }
+        s += 1;
+        m *= 2;
+    }
 }
 
 /// `portable::lift` of four 32-bit coefficients.
@@ -112,47 +162,78 @@ pub(crate) fn load(dst: &mut [i32], limbs: &[u64], p: Prime) {
     dst[m..].fill(0);
 }
 
-pub(crate) fn forward(a: &mut [i32], p: Prime, zeta: &[i32]) {
-    forward_core::<false>(a, p, zeta);
+pub(crate) fn forward(a: &mut [i32], p: Prime, tw: &Twiddles) {
+    forward_core::<false>(a, p, tw);
 }
 
-pub(crate) fn forward_nega(a: &mut [i32], p: Prime, zeta: &[i32]) {
-    forward_core::<true>(a, p, zeta);
+pub(crate) fn forward_nega(a: &mut [i32], p: Prime, tw: &Twiddles) {
+    forward_core::<true>(a, p, tw);
 }
 
-fn forward_core<const NEGA: bool>(a: &mut [i32], p: Prime, zeta: &[i32]) {
+#[inline(always)]
+fn forward_chunk<const ALL_TWIDDLES: bool>(
+    chunk: &mut [i32],
+    h: usize,
+    cbase: usize,
+    stage: u32,
+    p: Prime,
+    zeta: &[i32],
+) {
+    let mut ch = h;
+    let mut cstage = stage;
+    let mut cbase = cbase;
+    while ch >= 4 {
+        forward_stage_dispatch::<ALL_TWIDDLES>(chunk, ch, cbase, cstage, p, zeta);
+        cstage += 1;
+        ch /= 2;
+        cbase *= 2;
+    }
+    if reduces_x(cstage) {
+        forward_last2::<ALL_TWIDDLES, true>(chunk, cbase, p, zeta);
+    } else {
+        forward_last2::<ALL_TWIDDLES, false>(chunk, cbase, p, zeta);
+    }
+}
+
+fn forward_core<const NEGA: bool>(a: &mut [i32], p: Prime, tw: &Twiddles) {
     let n = a.len();
     let need = if NEGA { n } else { n / 2 };
-    assert!(n.is_power_of_two() && n >= 8 && zeta.len() >= need);
+    assert!(n.is_power_of_two() && n >= 8 && tw.len() >= need);
+    let lo = tw.lo();
     let mut stage = 0u32;
     let mut h = n / 2;
     let mut base = usize::from(NEGA);
     while 2 * h > L1_BLOCK {
-        forward_stage_dispatch::<NEGA>(a, h, base, stage, p, zeta);
+        forward_stage_dispatch::<NEGA>(a, h, base, stage, p, lo);
         stage += 1;
         h /= 2;
         base *= 2;
     }
-    for (k, chunk) in a.chunks_exact_mut(2 * h).enumerate() {
-        let mut ch = h;
-        let mut cstage = stage;
-        let mut cbase = base + k;
-        while ch >= 4 {
+    let chunk_size = 2 * h;
+    if need <= lo.len() {
+        for (k, chunk) in a.chunks_exact_mut(chunk_size).enumerate() {
+            let g = base + k;
             if !NEGA && k == 0 {
-                forward_stage_dispatch::<false>(chunk, ch, cbase, cstage, p, zeta);
+                forward_chunk::<false>(chunk, h, g, stage, p, lo);
             } else {
-                forward_stage_dispatch::<true>(chunk, ch, cbase, cstage, p, zeta);
+                forward_chunk::<true>(chunk, h, g, stage, p, lo);
             }
-            cstage += 1;
-            ch /= 2;
-            cbase *= 2;
         }
-        let rx2 = reduces_x(cstage);
-        match (!NEGA && k == 0, rx2) {
-            (true, false) => forward_last2::<false, false>(chunk, cbase, p, zeta),
-            (true, true) => forward_last2::<false, true>(chunk, cbase, p, zeta),
-            (false, false) => forward_last2::<true, false>(chunk, cbase, p, zeta),
-            (false, true) => forward_last2::<true, true>(chunk, cbase, p, zeta),
+    } else {
+        let shift1 = h.trailing_zeros();
+        let mut local = [0i32; L1_BLOCK];
+        for (k, chunk) in a.chunks_exact_mut(chunk_size).enumerate() {
+            let g = base + k;
+            if ((g + 1) << shift1) <= lo.len() {
+                if !NEGA && k == 0 {
+                    forward_chunk::<false>(chunk, h, g, stage, p, lo);
+                } else {
+                    forward_chunk::<true>(chunk, h, g, stage, p, lo);
+                }
+            } else {
+                fill_chunk_twiddles(&mut local, tw, g, p);
+                forward_chunk::<true>(chunk, h, 1, stage, p, &local);
+            }
         }
     }
 }
@@ -306,48 +387,75 @@ fn forward_last2<const ALL_TWIDDLES: bool, const RX2: bool>(
     }
 }
 
-pub(crate) fn inverse(a: &mut [i32], p: Prime, zeta: &[i32]) {
-    inverse_core::<false>(a, p, zeta);
+pub(crate) fn inverse(a: &mut [i32], p: Prime, tw: &Twiddles) {
+    inverse_core::<false>(a, p, tw);
 }
 
-pub(crate) fn inverse_nega(a: &mut [i32], p: Prime, zeta: &[i32]) {
-    inverse_core::<true>(a, p, zeta);
+pub(crate) fn inverse_nega(a: &mut [i32], p: Prime, tw: &Twiddles) {
+    inverse_core::<true>(a, p, tw);
 }
 
-fn inverse_core<const NEGA: bool>(a: &mut [i32], p: Prime, zeta: &[i32]) {
+#[inline(always)]
+fn inverse_chunk<const ALL_TWIDDLES: bool>(
+    chunk: &mut [i32],
+    top_g: usize,
+    p: Prime,
+    zeta: &[i32],
+) {
+    let chunk_size = chunk.len();
+    let shift1 = (chunk_size / 2).trailing_zeros();
+    let base1 = top_g << shift1;
+    let base2 = base1 >> 1;
+    inverse_first2::<ALL_TWIDDLES>(chunk, base1, base2, p, zeta);
+    let mut h = 4usize;
+    let mut shift = shift1 - 2;
+    while h < chunk_size {
+        let cbase = top_g << shift;
+        inverse_stage::<ALL_TWIDDLES>(chunk, h, cbase, p, zeta);
+        h *= 2;
+        shift = shift.saturating_sub(1);
+    }
+}
+
+fn inverse_core<const NEGA: bool>(a: &mut [i32], p: Prime, tw: &Twiddles) {
     let n = a.len();
     let need = if NEGA { n } else { n / 2 };
-    assert!(n.is_power_of_two() && n >= 8 && zeta.len() >= need);
+    assert!(n.is_power_of_two() && n >= 8 && tw.len() >= need);
+    let lo = tw.lo();
     let chunk_size = n.min(L1_BLOCK);
     let top_blocks = n / chunk_size;
     let top_base = if NEGA { top_blocks } else { 0 };
-    for (k, chunk) in a.chunks_exact_mut(chunk_size).enumerate() {
-        let shift1 = (chunk_size / 2).trailing_zeros();
-        let base1 = (top_base + k) << shift1;
-        let base2 = base1 >> 1;
-        if !NEGA && k == 0 {
-            inverse_first2::<false>(chunk, base1, base2, p, zeta);
-        } else {
-            inverse_first2::<true>(chunk, base1, base2, p, zeta);
-        }
-        let mut h = 4usize;
-        let mut shift = shift1 - 2;
-        while h < chunk_size {
-            let cbase = (top_base + k) << shift;
+    if need <= lo.len() {
+        for (k, chunk) in a.chunks_exact_mut(chunk_size).enumerate() {
+            let g = top_base + k;
             if !NEGA && k == 0 {
-                inverse_stage::<false>(chunk, h, cbase, p, zeta);
+                inverse_chunk::<false>(chunk, g, p, lo);
             } else {
-                inverse_stage::<true>(chunk, h, cbase, p, zeta);
+                inverse_chunk::<true>(chunk, g, p, lo);
             }
-            h *= 2;
-            shift = shift.saturating_sub(1);
+        }
+    } else {
+        let shift1 = (chunk_size / 2).trailing_zeros();
+        let mut local = [0i32; L1_BLOCK];
+        for (k, chunk) in a.chunks_exact_mut(chunk_size).enumerate() {
+            let g = top_base + k;
+            if ((g + 1) << shift1) <= lo.len() {
+                if !NEGA && k == 0 {
+                    inverse_chunk::<false>(chunk, g, p, lo);
+                } else {
+                    inverse_chunk::<true>(chunk, g, p, lo);
+                }
+            } else {
+                fill_chunk_twiddles(&mut local, tw, inv_idx(g), p);
+                inverse_chunk::<true>(chunk, 1, p, &local);
+            }
         }
     }
     let mut h = chunk_size;
     let mut blocks = n / (2 * h);
     while h < n {
         let base = if NEGA { blocks } else { 0 };
-        inverse_stage::<NEGA>(a, h, base, p, zeta);
+        inverse_stage::<NEGA>(a, h, base, p, lo);
         h *= 2;
         blocks /= 2;
     }

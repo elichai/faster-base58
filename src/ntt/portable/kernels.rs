@@ -1,7 +1,7 @@
 //! Full plain-Rust kernels, also used as comparisons and by x86 wrappers.
 
 use super::super::crt::GARNER;
-use super::super::tables::{PRIMES, Prime};
+use super::super::tables::{PRIMES, Prime, Twiddles};
 use super::super::{Kernels, portable};
 use super::{L1_BLOCK, half, inv_idx, load_one, reduces_x};
 
@@ -14,54 +14,112 @@ pub(crate) fn load(dst: &mut [i32], limbs: &[u64], p: Prime) {
     rest.fill(0);
 }
 
+/// Materializes all `L1_BLOCK - 1` chunk-local twiddles for chunk base `g >= 1` into
+/// `local[1..L1_BLOCK]` so that `local[(1 << s) + b] == zeta[(g << s) + b]` for
+/// `0 <= s < log2(L1_BLOCK)` and `0 <= b < (1 << s)`.
+#[inline(always)]
+fn fill_chunk_twiddles(local: &mut [i32; L1_BLOCK], tw: &Twiddles, g: usize, p: Prime) {
+    let lo = tw.lo();
+    let mut s = 0u32;
+    let mut m = 1usize;
+    while m < L1_BLOCK {
+        let base = g << s;
+        let dst = &mut local[m..2 * m];
+        if base + m <= lo.len() {
+            dst.copy_from_slice(&lo[base..base + m]);
+        } else {
+            let f = tw.get(base, p);
+            let fq = p.wq(f);
+            for (d, &w) in dst.iter_mut().zip(&lo[..m]) {
+                *d = p.balance(p.mont(w, f, fq));
+            }
+        }
+        s += 1;
+        m *= 2;
+    }
+}
+
 /// Cooley-Tukey cyclic forward transform: natural order in, bit-reversed order out.
-/// `a.len()` is a power of two at least 2, with `zeta.len() >= a.len() / 2`.
+/// `a.len()` is a power of two at least 2, with `tw.len() >= a.len() / 2`.
 /// Reductions follow [`reduces_x`]. Sub-blocks of at most [`L1_BLOCK`] elements run
 /// depth-first to stay in L1 cache.
 #[inline(always)]
-pub(crate) fn forward(a: &mut [i32], p: Prime, zeta: &[i32]) {
-    forward_core::<false>(a, p, zeta);
+pub(crate) fn forward(a: &mut [i32], p: Prime, tw: &Twiddles) {
+    forward_core::<false>(a, p, tw);
 }
 
 /// Cooley-Tukey negacyclic forward transform: natural order in, bit-reversed order out
 /// at odd frequencies `w_(2n)^(2*bitrev(j) + 1)`, without a separate twist pass.
-/// `a.len()` is a power of two at least 2, with `zeta.len() >= a.len()`.
+/// `a.len()` is a power of two at least 2, with `tw.len() >= a.len()`.
 #[inline(always)]
-pub(crate) fn forward_nega(a: &mut [i32], p: Prime, zeta: &[i32]) {
-    forward_core::<true>(a, p, zeta);
+pub(crate) fn forward_nega(a: &mut [i32], p: Prime, tw: &Twiddles) {
+    forward_core::<true>(a, p, tw);
 }
 
 #[inline(always)]
-fn forward_core<const NEGA: bool>(a: &mut [i32], p: Prime, zeta: &[i32]) {
+fn forward_chunk<const ALL_TWIDDLES: bool>(
+    chunk: &mut [i32],
+    h: usize,
+    cbase: usize,
+    stage: u32,
+    p: Prime,
+    zeta: &[i32],
+) {
+    let mut ch = h;
+    let mut cstage = stage;
+    let mut cbase = cbase;
+    while ch >= 1 {
+        let last = ch == 1;
+        forward_stage_dispatch::<ALL_TWIDDLES>(chunk, ch, cbase, cstage, last, p, zeta);
+        cstage += 1;
+        ch /= 2;
+        cbase *= 2;
+    }
+}
+
+#[inline(always)]
+fn forward_core<const NEGA: bool>(a: &mut [i32], p: Prime, tw: &Twiddles) {
     let n = a.len();
     let need = if NEGA { n } else { n / 2 };
-    debug_assert!(n.is_power_of_two() && n >= 2 && zeta.len() >= need);
+    debug_assert!(n.is_power_of_two() && n >= 2 && tw.len() >= need);
+    let lo = tw.lo();
     let mut stage = 0u32;
     let mut h = n / 2;
     let mut base = usize::from(NEGA);
     // Outer stages above L1_BLOCK: breadth-first across the full array.
+    // All outer-stage indices stay below `L1_BLOCK / 2 <= lo.len()`.
     while 2 * h > L1_BLOCK {
-        forward_stage_dispatch::<NEGA>(a, h, base, stage, false, p, zeta);
+        forward_stage_dispatch::<NEGA>(a, h, base, stage, false, p, lo);
         stage += 1;
         h /= 2;
         base *= 2;
     }
     // Inner stages (sub-block size <= L1_BLOCK): depth-first per chunk.
-    for (k, chunk) in a.chunks_exact_mut(2 * h).enumerate() {
-        let mut ch = h;
-        let mut cstage = stage;
-        let mut cbase = base + k;
-        while ch >= 1 {
-            let last = ch == 1;
-            // Only cyclic block 0 (when k == 0 and !NEGA) has twiddle w = 1.
+    let chunk_size = 2 * h;
+    if need <= lo.len() {
+        for (k, chunk) in a.chunks_exact_mut(chunk_size).enumerate() {
+            let g = base + k;
             if !NEGA && k == 0 {
-                forward_stage_dispatch::<false>(chunk, ch, cbase, cstage, last, p, zeta);
+                forward_chunk::<false>(chunk, h, g, stage, p, lo);
             } else {
-                forward_stage_dispatch::<true>(chunk, ch, cbase, cstage, last, p, zeta);
+                forward_chunk::<true>(chunk, h, g, stage, p, lo);
             }
-            cstage += 1;
-            ch /= 2;
-            cbase *= 2;
+        }
+    } else {
+        let shift1 = h.trailing_zeros();
+        let mut local = [0i32; L1_BLOCK];
+        for (k, chunk) in a.chunks_exact_mut(chunk_size).enumerate() {
+            let g = base + k;
+            if ((g + 1) << shift1) <= lo.len() {
+                if !NEGA && k == 0 {
+                    forward_chunk::<false>(chunk, h, g, stage, p, lo);
+                } else {
+                    forward_chunk::<true>(chunk, h, g, stage, p, lo);
+                }
+            } else {
+                fill_chunk_twiddles(&mut local, tw, g, p);
+                forward_chunk::<true>(chunk, h, 1, stage, p, &local);
+            }
         }
     }
 }
@@ -138,51 +196,83 @@ fn forward_stage<const ALL_TWIDDLES: bool, const RX: bool, const LAST: bool>(
 }
 
 /// Gentleman-Sande cyclic inverse transform: bit-reversed order in, natural order out,
-/// times `a.len()`. `a.len()` is a power of two at least 2, with `zeta.len() >= a.len() / 2`.
+/// times `a.len()`. `a.len()` is a power of two at least 2, with `tw.len() >= a.len() / 2`.
 /// Every stage reduces its sums and uses `mont` for multiplied differences, keeping all
 /// values in `(-q, q)`. Sub-blocks of at most [`L1_BLOCK`] elements run depth-first first.
 #[inline(always)]
-pub(crate) fn inverse(a: &mut [i32], p: Prime, zeta: &[i32]) {
-    inverse_core::<false>(a, p, zeta);
+pub(crate) fn inverse(a: &mut [i32], p: Prime, tw: &Twiddles) {
+    inverse_core::<false>(a, p, tw);
 }
 
 /// Gentleman-Sande negacyclic inverse transform: bit-reversed order in, natural order
 /// out, times `a.len()`, without a separate untwist pass. `a.len()` is a power of two at
-/// least 2, with `zeta.len() >= a.len()`.
+/// least 2, with `tw.len() >= a.len()`.
 #[inline(always)]
-pub(crate) fn inverse_nega(a: &mut [i32], p: Prime, zeta: &[i32]) {
-    inverse_core::<true>(a, p, zeta);
+pub(crate) fn inverse_nega(a: &mut [i32], p: Prime, tw: &Twiddles) {
+    inverse_core::<true>(a, p, tw);
 }
 
 #[inline(always)]
-fn inverse_core<const NEGA: bool>(a: &mut [i32], p: Prime, zeta: &[i32]) {
+fn inverse_chunk<const ALL_TWIDDLES: bool>(
+    chunk: &mut [i32],
+    top_g: usize,
+    p: Prime,
+    zeta: &[i32],
+) {
+    let chunk_size = chunk.len();
+    let mut h = 1usize;
+    let mut shift = (chunk_size / 2).trailing_zeros();
+    while h < chunk_size {
+        let cbase = top_g << shift;
+        inverse_stage::<ALL_TWIDDLES>(chunk, h, cbase, p, zeta);
+        h *= 2;
+        shift = shift.saturating_sub(1);
+    }
+}
+
+#[inline(always)]
+fn inverse_core<const NEGA: bool>(a: &mut [i32], p: Prime, tw: &Twiddles) {
     let n = a.len();
     let need = if NEGA { n } else { n / 2 };
-    debug_assert!(n.is_power_of_two() && n >= 2 && zeta.len() >= need);
+    debug_assert!(n.is_power_of_two() && n >= 2 && tw.len() >= need);
+    let lo = tw.lo();
     let chunk_size = n.min(L1_BLOCK);
     let top_blocks = n / chunk_size;
     let top_base = if NEGA { top_blocks } else { 0 };
     // Inner stages (2 * h <= chunk_size): depth-first per chunk.
-    for (k, chunk) in a.chunks_exact_mut(chunk_size).enumerate() {
-        let mut h = 1usize;
-        let mut shift = (chunk_size / 2).trailing_zeros();
-        while h < chunk_size {
-            let cbase = (top_base + k) << shift;
+    if need <= lo.len() {
+        for (k, chunk) in a.chunks_exact_mut(chunk_size).enumerate() {
+            let g = top_base + k;
             if !NEGA && k == 0 {
-                inverse_stage::<false>(chunk, h, cbase, p, zeta);
+                inverse_chunk::<false>(chunk, g, p, lo);
             } else {
-                inverse_stage::<true>(chunk, h, cbase, p, zeta);
+                inverse_chunk::<true>(chunk, g, p, lo);
             }
-            h *= 2;
-            shift = shift.saturating_sub(1);
+        }
+    } else {
+        let shift1 = (chunk_size / 2).trailing_zeros();
+        let mut local = [0i32; L1_BLOCK];
+        for (k, chunk) in a.chunks_exact_mut(chunk_size).enumerate() {
+            let g = top_base + k;
+            if ((g + 1) << shift1) <= lo.len() {
+                if !NEGA && k == 0 {
+                    inverse_chunk::<false>(chunk, g, p, lo);
+                } else {
+                    inverse_chunk::<true>(chunk, g, p, lo);
+                }
+            } else {
+                fill_chunk_twiddles(&mut local, tw, inv_idx(g), p);
+                inverse_chunk::<true>(chunk, 1, p, &local);
+            }
         }
     }
     // Outer stages (2 * h > chunk_size): breadth-first across the full array.
+    // All outer-stage indices stay below `L1_BLOCK / 2 <= lo.len()`.
     let mut h = chunk_size;
     let mut blocks = n / (2 * h);
     while h < n {
         let base = if NEGA { blocks } else { 0 };
-        inverse_stage::<NEGA>(a, h, base, p, zeta);
+        inverse_stage::<NEGA>(a, h, base, p, lo);
         h *= 2;
         blocks /= 2;
     }

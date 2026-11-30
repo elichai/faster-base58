@@ -123,7 +123,7 @@ mod tests {
             return q - 1;
         }
         // `zeta[n / 4]` has bitrev(n / 4, log - 1) = 1, so it is `w_n` in Montgomery form.
-        modq(t.zeta()[n / 4] as i128, p.q) * pow(1 << 32, q - 2, q) % q
+        modq(t.get(n / 4, p) as i128, p.q) * pow(1 << 32, q - 2, q) % q
     }
 
     fn bitrev(i: usize, log: u32) -> usize {
@@ -139,7 +139,7 @@ mod tests {
                 let n = 1 << log;
                 let x: Vec<i32> = samples(&mut rng, p.q, n)[..n].to_vec();
                 let mut a = x.clone();
-                forward(&mut a, p, tw.zeta());
+                forward(&mut a, p, tw);
                 let w = root(p, tw, n);
                 let q = p.q as u64;
                 for (j, &got) in a.iter().enumerate() {
@@ -164,7 +164,7 @@ mod tests {
                 let n = 1 << log;
                 let x: Vec<i32> = samples(&mut rng, p.q, n)[..n].to_vec();
                 let mut a = x.clone();
-                forward_nega(&mut a, p, tw.zeta());
+                forward_nega(&mut a, p, tw);
                 // Negacyclic frequencies are odd powers of `w_(2n)`: `w^(2*bitrev(j, log) + 1)`.
                 let w = root(p, tw, 2 * n);
                 let q = p.q as u64;
@@ -185,14 +185,14 @@ mod tests {
     #[test]
     fn inverse_undoes_forward() {
         let mut rng = Xoshiro256PlusPlus::seed_from_u64(21);
-        let tables = Tables::new(14);
+        let tables = Tables::new(16);
         for (p, tw) in PRIMES.into_iter().zip(&tables.tw) {
-            for log in 1..=14 {
+            for log in 1..=16 {
                 let n = 1 << log;
                 let x = samples(&mut rng, p.q, n)[..n].to_vec();
                 let mut a = x.clone();
-                forward(&mut a, p, tw.zeta());
-                inverse(&mut a, p, tw.zeta());
+                forward(&mut a, p, tw);
+                inverse(&mut a, p, tw);
                 for (&got, &x) in a.iter().zip(&x) {
                     assert_eq!(
                         modq(got as i128, p.q),
@@ -201,10 +201,10 @@ mod tests {
                     );
                     assert!(got.abs() < p.q);
                 }
-                if log < 14 {
+                if log < 16 {
                     let mut a = x.clone();
-                    forward_nega(&mut a, p, tw.zeta());
-                    inverse_nega(&mut a, p, tw.zeta());
+                    forward_nega(&mut a, p, tw);
+                    inverse_nega(&mut a, p, tw);
                     for (&got, &x) in a.iter().zip(&x) {
                         assert_eq!(
                             modq(got as i128, p.q),
@@ -275,8 +275,8 @@ mod tests {
                 for n in [16usize, 32] {
                     let x = vec![val; n];
                     let mut a = x.clone();
-                    forward(&mut a, p, tw.zeta());
-                    inverse(&mut a, p, tw.zeta());
+                    forward(&mut a, p, tw);
+                    inverse(&mut a, p, tw);
                     for (&got, &orig) in a.iter().zip(&x) {
                         assert_eq!(
                             modq(got as i128, p.q),

@@ -286,28 +286,38 @@ This never increases the arena payload, including small inputs with no spectra.
 | Retained with `cache` | Heap payload capacities | Static headers, 64-bit layout |
 | --- | ---: | ---: |
 | All five encoder + four decoder Matrix classes | 18,617,760 bytes | 504 bytes |
-| Production NTT logs 5–18 | 3,145,536 bytes | 1216 bytes |
-| Combined maximum after using every production class | **21,763,296 bytes (20.8 MiB)** | **1720 bytes** |
+| Production NTT logs 5–18 | 983,016 bytes | 1216 bytes |
+| Combined maximum after using every production class | **19,600,776 bytes (18.7 MiB)** | **1720 bytes** |
 
 These stores are absent by default. Initialized classes remain for the process
 lifetime, and history affects reuse. The largest Matrix tables retain 11,510,016
-encoder / 2,437,248 decoder bytes. NTT log `l` needs `6 * 2^l` twiddle bytes:
-one half-length `zeta` table of `2^(l - 1)` balanced Montgomery `i32` roots per
-prime across all three primes (`n/2` entries for an `n`-point transform). Roots
-are stored in bit-reversed order so every smaller table is an exact prefix of a
-larger one. Inverse transforms reuse the same `zeta` table without a separate
-inverse table or scratch generation: on each dyadic interval `[m, 2m)`,
+encoder / 2,437,248 decoder bytes. NTT log `l` logically represents `2^(l - 1)`
+bit-reversed balanced Montgomery `i32` roots `zeta[0..2^(l - 1)]` per prime across
+all three primes (`n/2` entries for an `n`-point transform). Because
+`bitrev((hi << 14) + lo) = bitrev(hi << 14) + bitrev(lo)`, [`Twiddles`](src/ntt/tables.rs)
+factors entries at `FACTOR_SHIFT = 14` (`2^14 = 16,384`) into one boxed slice per
+prime: `lo` holds `zeta[0..min(2^(l - 1), 2^14)]` and, when `l > 15`, `hi` holds
+`zeta[h << 14]` for `0 <= h < 2^(l - 15)`. Each prime stores
+`Twiddles::storage_len_for(l)` elements, so log `l` needs `6 * 2^l` bytes for
+`l <= 15` and `12 * (2^14 + 2^(l - 15))` bytes for `l > 15` (at most 199,680 bytes,
+or 195 KiB, at `MAX_LOG = 23`). Both `lo` and `hi` are independent of `l`, so every
+smaller table is an exact prefix of a larger one. Outer stages above `L1_BLOCK` and
+transforms needing at most `2^14` roots read `lo` directly; larger transforms
+materialize each out-of-range `L1_BLOCK` chunk's roots into a 16 KiB stack buffer
+from `lo` and `hi`. Inverse transforms reuse the same `zeta` table without a separate
+inverse table: on each dyadic interval `[m, 2m)`,
 `zeta[m + j]^-1 = -zeta[2m - 1 - j]`, and the GS butterfly absorbs the negation
 in `(v - u) * zeta[inv_idx(b)]`. Negacyclic transforms of length `n` read
 `zeta[1..n]` (including `zeta[n/2..n]` at the final stage) from a `2n`-point
 table, with no separate twist or untwist pass. Montgomery companions are derived
 with a wrapping 32-bit multiply when loaded, including SIMD loads. Logs above 18
 remain owned even with `cache`. The internal cache helper also accepts logs 1–4;
-filling those would raise its NTT bound to 3,145,716 bytes.
+filling those would raise its NTT bound to 983,196 bytes.
 
 Retained capacities exclude allocator overhead, construction scratch, prepared
 powers, stack and concurrent conversions. The division-tree route can require
-12 MiB of owned twiddles for a 4 MiB significant encode. The selected AArch64,
+197,376 bytes (192.75 KiB) of owned twiddles (`log = 21`) for a 4 MiB significant
+encode. The selected AArch64,
 x86 and Wasm radix route uses two prime tables instead of three, pools its digit and
 prepared-spectrum scratch, and retains nothing under either cache policy. The
 [performance guide](docs/performance.md#cache-and-memory) explains how to measure
@@ -315,7 +325,7 @@ requested-layout peaks separately from timing and gives measured internal heap
 by payload size, including first-call setup and retained tables. Caller input and
 output storage are separate costs.
 
-Precomputing every general cache table would embed roughly 20.8 MiB before dead
+Precomputing every general cache table would embed roughly 18.7 MiB before dead
 stripping, including classes a process may never use. That is unsuitable as the
 default for small/Wasm consumers. The small fixed tables are already compile-time.
 
