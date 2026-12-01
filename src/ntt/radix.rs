@@ -13,12 +13,13 @@ use crate::BufferTooSmall;
 use crate::common::ALPHABET;
 
 const BASE: u32 = 58u32.pow(3);
-const LEAF_BYTES: usize = 32;
-const LEAF_DIGITS: usize = crate::encode::max_encoded_len(LEAF_BYTES).div_ceil(3);
+const LEAF_BYTES: usize = 64;
 /// Products whose shorter operand has fewer digits than this use schoolbook
 /// multiplication. Against 64, 32 took 0.97-0.99x the time from 64 KiB on Zen 5 and was
 /// within 1.5% on M5; 128 was 2-10% slower on both.
 const THRESHOLD: usize = 32;
+/// Stack tile length for unbalanced schoolbook multiplication without heap scratch.
+const SCHOOLBOOK_TILE: usize = 64;
 
 // A transform has at most 2^23 coefficients. Each ordinary product coefficient
 // sums at most 2^22 digit products; two primes therefore determine it exactly.
@@ -153,14 +154,7 @@ mod dispatch {
     test,
     all(
         any(not(feature = "cache"), feature = "__internals"),
-        any(
-            all(
-                target_arch = "aarch64",
-                target_endian = "little",
-                target_feature = "neon"
-            ),
-            target_arch = "wasm32"
-        )
+        target_arch = "wasm32"
     )
 ))]
 pub(super) use dispatch::MIN_BYTES;
@@ -259,6 +253,7 @@ fn encode_value(
             .map(|i| 2 * power_capacity(unit << (i - 1)))
             .sum::<usize>();
     let spectrum_len = (0..levels - 1)
+        .filter(|&i| power_capacity(unit << i) >= THRESHOLD)
         .map(|i| 2 * (2 * power_capacity(unit << i)).max(8).next_power_of_two())
         .sum::<usize>();
     // Children and power squares need at most points/2 transform points. After
@@ -271,9 +266,8 @@ fn encode_value(
         tw,
         residues,
         tmp,
-        sums: Vec::with_capacity(2 * THRESHOLD),
     };
-    let mut powers = Vec::with_capacity(levels);
+    let mut powers = [Power::default(); crate::dc::MAX_LEVELS];
     let mut storage = vec![0; storage_len];
     let mut spectrum_storage = spectra;
     let (seed, mut remaining) = storage.split_at_mut(power_capacity(unit));
@@ -281,7 +275,7 @@ fn encode_value(
     bytes[0] = 1;
     let len = leaf_into(&bytes[..unit + 1], seed);
     let mut digits = &seed[..len];
-    for i in 0..levels {
+    for (i, power) in powers[..levels].iter_mut().enumerate() {
         // The top power serves only the root; transforming it in work avoids storing it.
         let spectrum = if i + 1 < levels && digits.len() >= THRESHOLD {
             let len = 2 * (2 * digits.len()).max(8).next_power_of_two();
@@ -291,11 +285,11 @@ fn encode_value(
         } else {
             None
         };
-        powers.push(Power {
+        *power = Power {
             bytes: unit << i,
             digits,
             spectrum,
-        });
+        };
         if i + 1 < levels {
             let slot;
             (slot, remaining) = remaining.split_at_mut(2 * digits.len());
@@ -305,33 +299,31 @@ fn encode_value(
             break;
         }
     }
-    let out_capacity = capacity(&powers);
-    let scratch: usize = (0..powers.len()).map(|n| capacity(&powers[..n])).sum();
-    let mut digits = vec![0; out_capacity + scratch];
-    let (out, scratch) = digits.split_at_mut(out_capacity);
+    let powers = &powers[..levels];
+    let leaf_cap = power_capacity(unit);
+    let half = inplace_capacity(leaf_cap, &powers[..levels - 1]);
+    let root_cap = inplace_capacity(leaf_cap, powers);
+    let mut digits = vec![0; root_cap];
     let (root, smaller) = powers.split_last().expect("levels is nonzero");
     let power = root.digits;
     let (hi, lo) = x.split_at(x.len() - root.bytes);
-    let (high, scratch) = scratch.split_at_mut(capacity(smaller));
-    let hi_len = convert(hi, smaller, &mut arithmetic, high, scratch);
-    let lo_len = convert(lo, smaller, &mut arithmetic, out, scratch);
-    drop(powers);
-    let Arithmetic {
-        kernels, tw, sums, ..
-    } = arithmetic;
+    let (lo_buf, hi_buf) = digits.split_at_mut(half);
+    let hi_len = convert(hi, smaller, leaf_cap, &mut arithmetic, hi_buf);
+    let lo_len = convert(lo, smaller, leaf_cap, &mut arithmetic, lo_buf);
+    let Arithmetic { kernels, tw, .. } = arithmetic;
     let (residues, tmp) = arena.split_at_mut(2 * points);
     let mut arithmetic = Arithmetic {
         kernels,
         tw,
         residues,
         tmp: &mut tmp[..points],
-        sums,
     };
-    let len = arithmetic.multiply_add(&high[..hi_len], power, out, lo_len, None);
+    let len = arithmetic.multiply_add_inplace(&mut digits, half, hi_len, power, lo_len, None);
     digits.truncate(len);
     Some(Ok(digits))
 }
 
+#[derive(Clone, Copy, Default)]
 struct Power<'a, 's> {
     bytes: usize,
     digits: &'a [u32],
@@ -343,7 +335,6 @@ struct Arithmetic<'a, 'w> {
     tw: &'a [Twiddles],
     residues: &'w mut [i32],
     tmp: &'w mut [i32],
-    sums: Vec<u64>,
 }
 
 impl Arithmetic<'_, '_> {
@@ -391,56 +382,222 @@ impl Arithmetic<'_, '_> {
             let a0 = a0 as u64;
             carry(out, |i| b.get(i).map_or(0, |&d| d as u64 * a0), add_len);
         } else if a.len().min(b.len()) < THRESHOLD {
-            self.sums.clear();
-            self.sums.resize(len, 0);
-            // Accumulate before carrying: all partial sums are nonnegative and no
-            // larger than the full coefficient bound above.
-            for (i, &a) in a.iter().enumerate() {
-                for (s, &b) in self.sums[i..].iter_mut().zip(b) {
-                    *s += a as u64 * b as u64;
-                }
-            }
-            let sums = &self.sums[..len];
-            carry(out, |i| sums[i], add_len);
+            schoolbook_add(a, b, out, add_len);
         } else {
-            let n = len.max(8).next_power_of_two();
-            let r = &mut self.residues[..2 * n];
-            let tmp = &mut self.tmp[..n];
             let square = core::ptr::eq(a, b);
-            let tw = self.tw.first_chunk::<2>().expect("two transform primes");
-            let (r1, r2) = r.split_at_mut(n);
-            let spectra = fb.map_or([None; 2], |f| f.map(Some));
-            for (((r, p), tw), f) in [r1, r2].into_iter().zip(PRIMES).zip(tw).zip(spectra) {
-                if square && let Some(f) = f {
-                    r.copy_from_slice(&f[..n]);
-                } else {
-                    load(r, a);
-                    (self.kernels.forward)(r, p, tw);
-                }
-                if square {
-                    (self.kernels.square)(r, p);
-                } else if let Some(f) = f {
-                    // The bit-reversed spectrum's first n entries are the smaller
-                    // cyclic transform. Here b.len() <= n, so no input folds.
-                    (self.kernels.pointwise)(r, &f[..n], p);
-                } else {
-                    load(tmp, b);
-                    (self.kernels.forward)(tmp, p, tw);
-                    (self.kernels.pointwise)(r, tmp, p);
-                }
-                (self.kernels.inverse)(r, p, tw);
-            }
-            let (r1, r2) = r.split_at_mut(n);
-            garner_two(
-                &mut r1[..len.next_multiple_of(4)],
-                &mut r2[..len.next_multiple_of(4)],
-            );
-            let q1 = PRIMES[0].q as u64;
-            let (r1, r2) = (&r1[..len], &r2[..len]);
-            carry(out, |i| r1[i] as u64 + q1 * r2[i] as u64, add_len);
+            self.ntt_add(a, b, square, out, add_len, fb);
         }
         out.iter().rposition(|&d| d != 0).map_or(0, |i| i + 1)
     }
+
+    /// In-place [`Self::multiply_add`] with `a` stored at `out[hi_offset..hi_offset + hi_len]`
+    /// and the addend stored in `out[..add_len]`.
+    fn multiply_add_inplace(
+        &mut self,
+        out: &mut [u32],
+        hi_offset: usize,
+        hi_len: usize,
+        b: &[u32],
+        add_len: usize,
+        fb: Option<[&[i32]; 2]>,
+    ) -> usize {
+        debug_assert!(add_len <= hi_offset);
+        debug_assert!(hi_offset + hi_len <= out.len());
+        if hi_len == 0 || b.is_empty() {
+            return add_len;
+        }
+        if b == [1] && add_len == 0 {
+            out.copy_within(hi_offset..hi_offset + hi_len, 0);
+            return hi_len;
+        }
+        let len = hi_len + b.len();
+        if hi_len == 1 {
+            let a0 = out[hi_offset] as u64;
+            let out = &mut out[..len];
+            carry(out, |i| b.get(i).map_or(0, |&d| d as u64 * a0), add_len);
+            return out.iter().rposition(|&d| d != 0).map_or(0, |i| i + 1);
+        }
+        if hi_len < THRESHOLD {
+            let mut a = [0u32; THRESHOLD];
+            a[..hi_len].copy_from_slice(&out[hi_offset..hi_offset + hi_len]);
+            let out = &mut out[..len];
+            schoolbook_add(&a[..hi_len], b, out, add_len);
+            return out.iter().rposition(|&d| d != 0).map_or(0, |i| i + 1);
+        }
+        if b.len() < THRESHOLD {
+            // `hi` and `out` can overlap when `out[..len]` extends past `hi_offset`, so
+            // stage `hi` into `self.residues` (`i32` holds every base-58^3 digit) while
+            // writing `out[..len]`. In `convert`, `hi < b` so `hi_len <= b.len() < THRESHOLD`
+            // takes the stack path above; this handles general callers cleanly without
+            // allocating.
+            let out = if hi_len <= self.residues.len() {
+                let a_buf = &mut self.residues[..hi_len];
+                for (dst, &src) in a_buf.iter_mut().zip(&out[hi_offset..hi_offset + hi_len]) {
+                    *dst = src as i32;
+                }
+                let out = &mut out[..len];
+                schoolbook_add_short_b(a_buf, b, out, add_len);
+                out
+            } else {
+                let a = out[hi_offset..hi_offset + hi_len].to_vec();
+                let out = &mut out[..len];
+                schoolbook_add(&a, b, out, add_len);
+                out
+            };
+            return out.iter().rposition(|&d| d != 0).map_or(0, |i| i + 1);
+        }
+        // NTT path: both primes load `hi` into `residues` before `carry` writes `out`.
+        let n = len.max(8).next_power_of_two();
+        self.ntt_transform(&out[hi_offset..hi_offset + hi_len], b, false, n, fb);
+        let out = &mut out[..len];
+        self.ntt_finish(n, out, add_len);
+        out.iter().rposition(|&d| d != 0).map_or(0, |i| i + 1)
+    }
+
+    fn ntt_add(
+        &mut self,
+        a: &[u32],
+        b: &[u32],
+        square: bool,
+        out: &mut [u32],
+        add_len: usize,
+        fb: Option<[&[i32]; 2]>,
+    ) {
+        let n = out.len().max(8).next_power_of_two();
+        self.ntt_transform(a, b, square, n, fb);
+        self.ntt_finish(n, out, add_len);
+    }
+
+    fn ntt_transform(
+        &mut self,
+        a: &[u32],
+        b: &[u32],
+        square: bool,
+        n: usize,
+        fb: Option<[&[i32]; 2]>,
+    ) {
+        let r = &mut self.residues[..2 * n];
+        let tmp = &mut self.tmp[..n];
+        let tw = self.tw.first_chunk::<2>().expect("two transform primes");
+        let (r1, r2) = r.split_at_mut(n);
+        let spectra = fb.map_or([None; 2], |f| f.map(Some));
+        for (((r, p), tw), f) in [r1, r2].into_iter().zip(PRIMES).zip(tw).zip(spectra) {
+            if square && let Some(f) = f {
+                r.copy_from_slice(&f[..n]);
+            } else {
+                load(r, a);
+                (self.kernels.forward)(r, p, tw);
+            }
+            if square {
+                (self.kernels.square)(r, p);
+            } else if let Some(f) = f {
+                // The bit-reversed spectrum's first n entries are the smaller
+                // cyclic transform. Here b.len() <= n, so no input folds.
+                (self.kernels.pointwise)(r, &f[..n], p);
+            } else {
+                load(tmp, b);
+                (self.kernels.forward)(tmp, p, tw);
+                (self.kernels.pointwise)(r, tmp, p);
+            }
+            (self.kernels.inverse)(r, p, tw);
+        }
+    }
+
+    fn ntt_finish(&mut self, n: usize, out: &mut [u32], add_len: usize) {
+        let len = out.len();
+        let (r1, r2) = self.residues[..2 * n].split_at_mut(n);
+        garner_two(
+            &mut r1[..len.next_multiple_of(4)],
+            &mut r2[..len.next_multiple_of(4)],
+        );
+        let q1 = PRIMES[0].q as u64;
+        let (r1, r2) = (&r1[..len], &r2[..len]);
+        carry(out, |i| r1[i] as u64 + q1 * r2[i] as u64, add_len);
+    }
+}
+
+/// Schoolbook `a * b + out[..add_len]` with zero heap allocation when `min(a.len(), b.len()) < THRESHOLD`.
+fn schoolbook_add(a: &[u32], b: &[u32], out: &mut [u32], add_len: usize) {
+    debug_assert_eq!(out.len(), a.len() + b.len());
+    let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+    debug_assert!(short.len() < THRESHOLD);
+    let len = out.len();
+    if len <= 2 * THRESHOLD {
+        let mut sums = [0u64; 2 * THRESHOLD];
+        for (i, &s) in short.iter().enumerate() {
+            for (acc, &l) in sums[i..].iter_mut().zip(long) {
+                *acc += s as u64 * l as u64;
+            }
+        }
+        let sums = &sums[..len];
+        carry(out, |i| sums[i], add_len);
+        return;
+    }
+    let mut c = 0u64;
+    let mut tile = [0u64; SCHOOLBOOK_TILE];
+    let mut base = 0;
+    while base < len {
+        let count = (len - base).min(SCHOOLBOOK_TILE);
+        let buf = &mut tile[..count];
+        buf.fill(0);
+        let k_start = base.saturating_sub(long.len() - 1);
+        let k_end = (base + count).min(short.len());
+        for (k, &sk) in short[k_start..k_end].iter().enumerate() {
+            let k = k + k_start;
+            let j_start = base.saturating_sub(k);
+            let j_end = (base + count - k).min(long.len());
+            let dst_start = k + j_start - base;
+            let sk = sk as u64;
+            for (acc, &lj) in buf[dst_start..].iter_mut().zip(&long[j_start..j_end]) {
+                *acc += sk * lj as u64;
+            }
+        }
+        for (offset, &sum) in buf.iter().enumerate() {
+            let i = base + offset;
+            let add = if i < add_len { out[i] as u64 } else { 0 };
+            let value = sum + c + add;
+            out[i] = (value % BASE as u64) as u32;
+            c = value / BASE as u64;
+        }
+        base += count;
+    }
+    debug_assert_eq!(c, 0);
+}
+
+/// Same as [`schoolbook_add`] for `a` staged in `i32` and `b.len() < THRESHOLD`.
+fn schoolbook_add_short_b(a: &[i32], b: &[u32], out: &mut [u32], add_len: usize) {
+    debug_assert_eq!(out.len(), a.len() + b.len());
+    debug_assert!(b.len() < THRESHOLD);
+    let len = out.len();
+    let mut c = 0u64;
+    let mut tile = [0u64; SCHOOLBOOK_TILE];
+    let mut base = 0;
+    while base < len {
+        let count = (len - base).min(SCHOOLBOOK_TILE);
+        let buf = &mut tile[..count];
+        buf.fill(0);
+        let k_start = base.saturating_sub(a.len() - 1);
+        let k_end = (base + count).min(b.len());
+        for (k, &bk) in b[k_start..k_end].iter().enumerate() {
+            let k = k + k_start;
+            let j_start = base.saturating_sub(k);
+            let j_end = (base + count - k).min(a.len());
+            let dst_start = k + j_start - base;
+            let bk = bk as u64;
+            for (acc, &aj) in buf[dst_start..].iter_mut().zip(&a[j_start..j_end]) {
+                *acc += bk * aj as u64;
+            }
+        }
+        for (offset, &sum) in buf.iter().enumerate() {
+            let i = base + offset;
+            let add = if i < add_len { out[i] as u64 } else { 0 };
+            let value = sum + c + add;
+            out[i] = (value % BASE as u64) as u32;
+            c = value / BASE as u64;
+        }
+        base += count;
+    }
+    debug_assert_eq!(c, 0);
 }
 
 /// `r1` to `[0, q1)` and `r2` to `(r2 - r1) / q1 mod q2` in `[0, q2)`, from residues in
@@ -454,6 +611,9 @@ fn garner_two(r1: &mut [i32], r2: &mut [i32]) {
             if crate::cpu::avx512f() {
                 // SAFETY: the CPU has AVX-512F.
                 unsafe { super::avx512::garner_two(r1, r2) }
+            } else if crate::cpu::avx2() {
+                // SAFETY: the CPU has AVX2.
+                unsafe { super::x86::garner_two_avx2(r1, r2) }
             } else {
                 garner_two_portable(r1, r2)
             }
@@ -477,6 +637,7 @@ fn garner_two(r1: &mut [i32], r2: &mut [i32]) {
         all(target_arch = "wasm32", target_feature = "simd128")
     ))
 ))]
+#[inline(always)]
 pub(super) fn garner_two_portable(r1: &mut [i32], r2: &mut [i32]) {
     use super::crt::GARNER;
     let [p1, p2, _] = PRIMES;
@@ -559,7 +720,71 @@ fn leaf(bytes: &[u8]) -> Vec<u32> {
     out
 }
 
+/// Converts a 64-byte big-endian block to trimmed base-58^3 digits using the fixed-64B
+/// base-58^4 SIMD matrix kernel, then repacking every 3 base-58^4 columns (12 base-58
+/// digits) into 4 base-58^3 digits.
+fn leaf_64_into(x: &[u8; 64], out: &mut [u32]) -> usize {
+    const B1: u32 = 58;
+    const B2: u32 = 58 * 58;
+    const B3: u32 = BASE;
+    let c = crate::encode::matrix::fixed::columns_64(x);
+    let mut d = [0u32; 30];
+    for g in 0..7 {
+        let c0 = c[3 * g];
+        let c1 = c[3 * g + 1];
+        let c2 = c[3 * g + 2];
+        let q0 = c0 / B3;
+        let r0 = c0 - q0 * B3;
+        let q1 = c1 / B2;
+        let r1 = c1 - q1 * B2;
+        let q2 = c2 / B1;
+        let r2 = c2 - q2 * B1;
+        d[4 * g] = r0;
+        d[4 * g + 1] = q0 + B1 * r1;
+        d[4 * g + 2] = q1 + B2 * r2;
+        d[4 * g + 3] = q2;
+    }
+    let c21 = c[21];
+    let q21 = c21 / B3;
+    d[28] = c21 - q21 * B3;
+    d[29] = q21;
+    let len = d.iter().rposition(|&v| v != 0).map_or(0, |i| i + 1);
+    out[..len].copy_from_slice(&d[..len]);
+    len
+}
+
+/// Converts big-endian `bytes` to trimmed base-58^3 digits in `out`.
 fn leaf_into(bytes: &[u8], out: &mut [u32]) -> usize {
+    let mut buf;
+    let block = if let Ok(block) = <&[u8; 64]>::try_from(bytes) {
+        block
+    } else {
+        let (_, bytes) = crate::encode::split_zeros(bytes);
+        if bytes.is_empty() {
+            return 0;
+        }
+        if bytes.len() <= 8 {
+            let mut v = bytes.iter().fold(0u64, |acc, &b| (acc << 8) | b as u64);
+            let mut len = 0;
+            while v != 0 {
+                out[len] = (v % BASE as u64) as u32;
+                len += 1;
+                v /= BASE as u64;
+            }
+            return len;
+        }
+        if bytes.len() > 64 {
+            return leaf_scalar_into(bytes, out);
+        }
+        buf = [0u8; 64];
+        buf[64 - bytes.len()..].copy_from_slice(bytes);
+        &buf
+    };
+    leaf_64_into(block, out)
+}
+
+/// Horner in groups of five bytes. A digit times 2^40 plus its carry is below 2^58.
+fn leaf_scalar_into(bytes: &[u8], out: &mut [u32]) -> usize {
     let (_, bytes) = crate::encode::split_zeros(bytes);
     if bytes.is_empty() {
         return 0;
@@ -590,29 +815,33 @@ fn leaf_into(bytes: &[u8], out: &mut [u32]) -> usize {
     len
 }
 
-fn capacity(powers: &[Power<'_, '_>]) -> usize {
-    powers.last().map_or(LEAF_DIGITS, |p| 2 * p.digits.len())
+fn inplace_capacity(leaf_cap: usize, powers: &[Power<'_, '_>]) -> usize {
+    powers
+        .iter()
+        .fold(leaf_cap, |cap, p| (2 * cap).max(2 * p.digits.len()))
 }
 
 fn convert(
     x: &[u8],
     powers: &[Power<'_, '_>],
+    leaf_cap: usize,
     arithmetic: &mut Arithmetic<'_, '_>,
     out: &mut [u32],
-    scratch: &mut [u32],
 ) -> usize {
     let Some((p, smaller)) = powers.split_last() else {
         return leaf_into(x, out);
     };
     if x.len() <= p.bytes {
-        return convert(x, smaller, arithmetic, out, scratch);
+        return convert(x, smaller, leaf_cap, arithmetic, out);
     }
     let (hi, lo) = x.split_at(x.len() - p.bytes);
-    // Each level holds its high child while the low child reuses the remaining scratch.
-    let (high, scratch) = scratch.split_at_mut(capacity(smaller));
-    let hi_len = convert(hi, smaller, arithmetic, high, scratch);
-    let lo_len = convert(lo, smaller, arithmetic, out, scratch);
-    arithmetic.multiply_add(&high[..hi_len], p.digits, out, lo_len, p.spectrum)
+    // Place `lo` in `out[..half]` and `hi` in `out[half..]` so both children share
+    // `out` with no separate scratch buffer.
+    let half = inplace_capacity(leaf_cap, smaller);
+    let (lo_buf, hi_buf) = out.split_at_mut(half);
+    let hi_len = convert(hi, smaller, leaf_cap, arithmetic, hi_buf);
+    let lo_len = convert(lo, smaller, leaf_cap, arithmetic, lo_buf);
+    arithmetic.multiply_add_inplace(out, half, hi_len, p.digits, lo_len, p.spectrum)
 }
 
 #[inline(always)]
@@ -811,26 +1040,31 @@ mod tests {
             (3073, 10),
             (4096, 14),
             (4097, 14),
-            (4353, 7),
+            (4480, 15),
+            (4481, 7),
             (5120, 9),
             (6144, 10),
             (8192, 14),
-            (8705, 7),
+            (8960, 15),
+            (8961, 7),
             (10_240, 9),
             (12_288, 10),
-            (17_409, 7),
+            (17_920, 15),
+            (17_921, 7),
             (27_648, 12),
             (27_649, 12),
             (32_768, 14),
             (65_536, 14),
-            (69_633, 7),
+            (71_680, 15),
+            (71_681, 7),
             (89_976, 9),
             (89_977, 10),
             (98_304, 10),
             (107_972, 11),
             (107_973, 12),
             (262_143, 14),
-            (557_057, 7),
+            (573_440, 15),
+            (573_441, 7),
             (786_432, 10),
             (1_048_575, 14),
             (1_048_576, 14),
@@ -859,13 +1093,51 @@ mod tests {
         let policy = |bytes| dispatch::preferred_with(bytes, min_bytes, min_used);
         assert!(!policy(16 << 10));
         assert!(policy(32 << 10));
-        assert!(!policy((17 << 10) + 1));
-        assert!(!policy((34 << 10) + 1));
+        assert!(!policy(17_921));
+        assert!(!policy(35_841));
         assert!(!policy(24 << 10));
         assert!(!policy(31_490));
         assert!(policy(31_491));
         assert!(policy(64 << 10));
         assert!(!policy(usize::MAX));
+    }
+
+    #[test]
+    fn leaf_64_matches_scalar() {
+        let mut rng = Xoshiro256PlusPlus::seed_from_u64(0x5806_0064);
+        let check_leaf = |data: &[u8]| {
+            let cap = crate::encode::max_encoded_len(data.len()).div_ceil(3);
+            let mut got = vec![0xA5A5_A5A5; cap + 2];
+            let mut want = vec![0xA5A5_A5A5; cap + 2];
+            let gl = leaf_into(data, &mut got[1..1 + cap]);
+            let wl = leaf_scalar_into(data, &mut want[1..1 + cap]);
+            assert_eq!(gl, wl, "len {}", data.len());
+            assert_eq!(&got[1..1 + gl], &want[1..1 + wl], "len {}", data.len());
+            assert_eq!(got[0], 0xA5A5_A5A5);
+            assert_eq!(got[1 + cap], 0xA5A5_A5A5);
+        };
+        for len in 0..=65 {
+            let mut random = vec![0u8; len];
+            rng.fill_bytes(&mut random);
+            check_leaf(&random);
+            check_leaf(&vec![0xFF; len]);
+            check_leaf(&vec![0x00; len]);
+            if len > 0 {
+                let mut high = vec![0u8; len];
+                high[0] = 1;
+                check_leaf(&high);
+                let mut low = vec![0u8; len];
+                low[len - 1] = 1;
+                check_leaf(&low);
+                let mut leading_zero = random.clone();
+                leading_zero[0] = 0;
+                check_leaf(&leading_zero);
+            }
+        }
+        // Carry-split fallback inputs for 64 bytes.
+        for block in crate::encode::matrix::fixed::split_fallbacks(&mut rng, 4, 20) {
+            check_leaf(&block);
+        }
     }
 
     #[test]
@@ -896,7 +1168,6 @@ mod tests {
                 tw: &tables.tw,
                 residues,
                 tmp,
-                sums: Vec::new(),
             };
             for (n, m) in [1, 63, 64, 65, 127, 128, 129, 255, 256, 257, 511]
                 .map(|n| (n, n + 1))
@@ -951,18 +1222,142 @@ mod tests {
                     let max_digit = [BASE - 1];
                     let single_sum: Vec<u32> =
                         (&value(&max_digit) * &value(&b) + value(&add)).to_digits_asc(&BASE);
-                    let sums_cap = arithmetic.sums.capacity();
                     assert_eq!(
                         multiply_add(&mut arithmetic, &max_digit, &b, &add, Some(fb)),
                         single_sum
                     );
-                    assert_eq!(
-                        arithmetic.sums.capacity(),
-                        sums_cap,
-                        "single-digit multiply_add must not grow sums"
-                    );
                     assert_eq!(multiply_add(&mut arithmetic, &[], &b, &add, Some(fb)), add);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn sparse_unbalanced_schoolbook_and_inplace_match_natural() {
+        let mut rng = Xoshiro256PlusPlus::seed_from_u64(5806);
+        let tables = Tables::new(11);
+        let mut work = vec![0; 3 << 11];
+        let (residues, tmp) = work.split_at_mut(2 << 11);
+        let mut arithmetic = Arithmetic {
+            kernels: Kernels::best(),
+            tw: &tables.tw,
+            residues,
+            tmp,
+        };
+        let value = |d: &[u32]| Natural::from_digits_asc(&BASE, d.iter().copied()).unwrap();
+        for b_len in [1, 16, 31, 32, 64, 65, 128, 257, 600] {
+            for a_len in [0, 1, 2, 3, 15, 31, 32, 48] {
+                if a_len >= THRESHOLD && b_len >= THRESHOLD && a_len + b_len > 1 << 11 {
+                    continue;
+                }
+                for maximum in [false, true] {
+                    let a: Vec<u32> = (0..a_len)
+                        .map(|_| {
+                            if maximum {
+                                BASE - 1
+                            } else {
+                                rng.next_u32() % BASE
+                            }
+                        })
+                        .collect();
+                    let b: Vec<u32> = (0..b_len)
+                        .map(|_| {
+                            if maximum {
+                                BASE - 1
+                            } else {
+                                (rng.next_u32() % BASE) | 1
+                            }
+                        })
+                        .collect();
+                    let add: Vec<u32> = if b.is_empty() || (b.len() == 1 && b[0] <= 1) {
+                        Vec::new()
+                    } else {
+                        (value(&b) - Natural::from(1u8)).to_digits_asc(&BASE)
+                    };
+                    let want: Vec<u32> =
+                        (&value(&a) * &value(&b) + value(&add)).to_digits_asc(&BASE);
+                    assert_eq!(
+                        multiply_add(&mut arithmetic, &a, &b, &add, None),
+                        want,
+                        "separate a={a_len} b={b_len} max={maximum}"
+                    );
+                    // Test in-place with `hi` placed immediately after `lo` (tightest overlap)
+                    // and with a larger `half`.
+                    for extra_half in [0, 7] {
+                        let half = add.len().max(a_len) + extra_half;
+                        let total = (half + a_len).max(a_len + b_len) + 4;
+                        let mut buf = vec![0xa5a5_a5a5; total];
+                        buf[..add.len()].copy_from_slice(&add);
+                        buf[half..half + a_len].copy_from_slice(&a);
+                        let len = arithmetic.multiply_add_inplace(
+                            &mut buf,
+                            half,
+                            a_len,
+                            &b,
+                            add.len(),
+                            None,
+                        );
+                        assert_eq!(
+                            &buf[..len],
+                            want,
+                            "inplace a={a_len} b={b_len} half={half} max={maximum}"
+                        );
+                    }
+                    // Test b == [1] && add_len == 0 in-place copy_within path.
+                    if a_len > 0 {
+                        let half = a_len + 3;
+                        let mut buf = vec![0xa5a5_a5a5; half + a_len + 2];
+                        buf[half..half + a_len].copy_from_slice(&a);
+                        let len =
+                            arithmetic.multiply_add_inplace(&mut buf, half, a_len, &[1], 0, None);
+                        assert_eq!(&buf[..len], &a[..], "inplace unit b a={a_len}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn inplace_digit_capacity_and_edge_patterns() {
+        let mut rng = Xoshiro256PlusPlus::seed_from_u64(5807);
+        // Small, power-of-two, non-power-of-two, and boundary lengths across tree depths.
+        let lengths = [
+            1, 32, 33, 63, 64, 65, 96, 127, 128, 129, 192, 255, 256, 257, 384, 511, 512, 513, 768,
+            1023, 1024, 1025, 1536, 2048, 3072, 3073, 4095, 4096, 4097, 6144, 8192, 12_288, 16_384,
+            32_768, 32_769,
+        ];
+        for len in lengths {
+            // Verify recursive capacity invariant against actual power lengths.
+            let (unit, levels, _) = layout(len).unwrap();
+            if levels > 0 {
+                let power_capacity = |bytes| crate::encode::max_encoded_len(bytes).div_ceil(3);
+                let leaf_cap = power_capacity(unit);
+                let mut cap = leaf_cap;
+                for i in 0..levels {
+                    let p_cap = power_capacity(unit << i);
+                    assert!(
+                        cap >= p_cap,
+                        "len {len} level {i}: child cap {cap} < power cap {p_cap}"
+                    );
+                    cap = (2 * cap).max(2 * p_cap);
+                }
+            }
+            // All-0xFF (maximum digits), sparse (top byte set + single low bit, triggering
+            // unbalanced schoolbook at upper levels), alternating, and random.
+            let all_ff = vec![0xff; len];
+            let mut sparse = vec![0u8; len];
+            sparse[0] = 1;
+            if len > 1 {
+                sparse[len - 1] = 1;
+            }
+            let mut top_only = vec![0u8; len];
+            top_only[0] = 0x80;
+            let mut random = vec![0u8; len];
+            rng.fill_bytes(&mut random);
+            random[0] |= 1;
+            for data in [all_ff, sparse, top_only, random] {
+                let want = oracle(&data);
+                check(&data, &want, Kernels::best(), len <= 4097);
             }
         }
     }

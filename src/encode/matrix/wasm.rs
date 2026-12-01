@@ -14,6 +14,14 @@ pub(crate) fn encode_fixed_32(x: &[u8; 32], output: &mut [u8]) -> Result<usize, 
     fixed::portable::encode_32_portable(x, output)
 }
 
+/// Converts 64 big-endian bytes into 22 carried base-58^4 columns (indices 22..24 are
+/// zero) with Wasm SIMD128 column sums and segmented carry.
+#[cfg(any(feature = "alloc", test, kani))]
+pub(crate) fn columns_64(x: &[u8; 64]) -> [u32; 24] {
+    let (t, r) = (cols(x, &fixed::TABLE_64), max_encoded_len(64).div_ceil(4));
+    fixed::carry_split::<24, 4>(&t, r).unwrap_or_else(|| carry_cold(&t, r))
+}
+
 /// Fixed 64-byte encoding with the carry in four segments.
 pub(crate) fn encode_fixed_64(x: &[u8; 64], output: &mut [u8]) -> Result<usize, BufferTooSmall> {
     fixed::encode(x, output, |x, o| {

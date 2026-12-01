@@ -17,9 +17,12 @@ fn larger_cached_table_fits_prepared_scratch() {
     let mut ntt = Ntt::new(Kernels::portable());
     ntt.threshold = 1;
     ntt.prepare(1 << 12);
+    // `prepare(1 << 12)` selects `log = 13` (2^13 points for 2^12 limbs).
+    assert_eq!(ntt.log, Some(13));
     let n = 3500;
     let len = ntt.scratch_len(n);
-    assert_eq!(len, scratch_len(n));
+    assert_eq!(len, capped_scratch_len(n, 13));
+    assert!(len < scratch_len(n));
     // Pin a valid larger cache result so parallel tests cannot change which cache
     // entry is selected between the setup and the product.
     ntt.shared = Some(Tables::cached(14));
@@ -176,12 +179,65 @@ fn large_tables_are_owned_without_splitting_transforms() {
     ntt.prepare(64);
     assert!(ntt.owned.is_none() && ntt.shared.is_none());
     assert!(
-        ntt.powers.is_empty(),
+        ntt.powers.is_empty() && ntt.power_data.is_empty(),
         "prepare must discard old forward transforms"
     );
     ntt.ensure_tables();
     assert!((7..=CACHE_LIMIT).contains(&ntt.initialized_tables().log));
     assert!(ntt.owned.is_none() && ntt.shared.is_some());
+}
+
+#[test]
+fn clear_powers_releases_pooled_power_storage() {
+    let mut ntt = Ntt::with_cache(false, Kernels::portable());
+    ntt.threshold = 1;
+    ntt.prepared_threshold = 1;
+    ntt.prepare(1024);
+    assert!(ntt.reserve_powers(&[(16, 32), (32, 64)]));
+    assert_eq!(ntt.power_data.capacity(), 0, "reservation must stay lazy");
+    let b0 = vec![0xA5A5_A5A5_A5A5_A5A5; 16];
+    let b1 = vec![0x5A5A_5A5A_5A5A_5A5A; 32];
+    ntt.prepare_power(0, &b0, 32);
+    let cap = ntt.power_data.capacity();
+    assert_eq!(cap, 3 * (64 + 128));
+    let ptr = ntt.power_data.as_ptr();
+    ntt.prepare_power(1, &b1, 64);
+    assert_eq!(
+        ntt.power_data.as_ptr(),
+        ptr,
+        "reserved pool must not reallocate"
+    );
+    assert_eq!(ntt.power_data.len(), cap);
+    ntt.clear_powers();
+    assert!(ntt.powers.is_empty() && ntt.powers.capacity() == 0);
+    assert!(ntt.power_data.is_empty() && ntt.power_data.capacity() == 0);
+}
+
+#[test]
+fn power_arena_stores_prepared_transforms_without_heap_power_data() {
+    let mut ntt = Ntt::with_cache(false, Kernels::portable());
+    ntt.threshold = 1;
+    ntt.prepared_threshold = 1;
+    ntt.prepare(1024);
+    let arena_len = ntt.reserve_power_arena(&[(16, 32), (32, 64)]);
+    assert!(arena_len > 0);
+    let mut arena = vec![0u64; arena_len];
+    let b0 = vec![0xA5A5_A5A5_A5A5_A5A5; 16];
+    let b1 = vec![0x5A5A_5A5A_5A5A_5A5A; 32];
+    ntt.prepare_power_in(0, &b0, 32, &mut arena);
+    ntt.prepare_power_in(1, &b1, 64, &mut arena);
+    assert_eq!(ntt.power_data.capacity(), 0, "arena path avoids power_data");
+    let a = vec![0x1234_5678_9ABC_DEF0; 32];
+    let mut got = vec![0u64; 64];
+    let mut want = vec![0u64; 64];
+    let mut scratch = vec![0u64; ntt.scratch_len(32)];
+    ntt.mul_power_in(&mut got, &a, 1, &b1, &mut scratch, &arena);
+    mul::mul(&mut want, &a, &b1, &mut scratch);
+    assert_eq!(got, want);
+    ntt.clear_powers();
+    assert!(ntt.powers.is_empty() && ntt.powers.capacity() == 0);
+    assert_eq!(ntt.arena_used, 0);
+    assert!(!ntt.powers_in_arena);
 }
 
 #[cfg(feature = "cache")]

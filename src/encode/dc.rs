@@ -16,14 +16,15 @@ use super::{bits, min_digits, split_zeros};
 use crate::BufferTooSmall;
 use crate::common::CHUNK;
 use crate::dc::{
-    Multiplier, Power, full_limbs as full, powers, split_unit_leaf, table_len, trimmed_len,
+    MAX_LEVELS, Multiplier, Power, full_limbs as full, powers, split_unit_leaf, table_len,
+    trimmed_len,
 };
 use crate::mul::{add_assign, fold_wrapped, sub_assign};
 
 /// Divisors of at most this many limbs get their reciprocal by schoolbook division.
 const RECIP_BASECASE: usize = 16;
 
-#[cfg(any(not(feature = "cache"), test, feature = "__internals", kani))]
+#[cfg(any(test, feature = "__internals", kani))]
 pub(crate) mod karatsuba {
     /// Inputs of more than this many bytes use divide and conquer, with leaves of at most
     /// [`DC_LEAF`] chunks, when multiplying with Karatsuba. Tuned on an M5 Pro
@@ -142,7 +143,7 @@ pub(crate) type BestLeaf = core::cfg_select! {
     _ => horner::HornerLeaf,
 };
 
-#[cfg(any(not(feature = "cache"), test, feature = "__internals", kani))]
+#[cfg(any(test, feature = "__internals", kani))]
 pub(crate) use horner::HornerLeaf;
 
 #[cfg(any(
@@ -278,32 +279,67 @@ fn encode_limbs<L: EncodeLeaf>(
     let powers = powers(unit, levels, table, scratch, m, false);
     let mut storage = vec![0; powers[..levels].iter().map(Divisor::storage_len).sum()];
     let mut data = &mut storage[..];
-    let mut divs: Vec<Divisor<'_>> = Vec::with_capacity(levels);
-    for p in &powers[..levels] {
+    let mut divs = [Divisor::default(); MAX_LEVELS];
+    for (i, p) in powers[..levels].iter().enumerate() {
         let slot;
         (slot, data) = data.split_at_mut(Divisor::storage_len(p));
-        let d = Divisor::new(p, divs.last(), slot, scratch, m);
-        divs.push(d);
+        let below = i.checked_sub(1).map(|prev| &divs[prev]);
+        divs[i] = Divisor::new(p, below, slot, scratch, m);
     }
+    let divs = &divs[..levels];
+    let (root, child_divs) = divs.split_last().expect("levels is nonzero");
+
+    // The root divisor serves only this division, so run it before preparing child powers
+    // and reuse `power_work` (whose `table` is now dead), then release `x` and `power_work`
+    // before allocating the smaller child scratch and prepared transforms.
+    let root_qn = root.qn();
+    let mut root_halves = vec![0; 2 * root_qn + 1];
+    let (hi, lo) = root_halves.split_at_mut(root_qn + 1);
+    let root_scratch_len = divide_scratch_len(root, m);
+    if power_work.len() < root_scratch_len {
+        power_work.resize(root_scratch_len, 0);
+    }
+    let (hn, ln) = divide(&x, root, levels - 1, hi, lo, &mut power_work, m);
+    drop(x);
     drop(power_work);
+
     // The top divisor serves one division; the others at least two, so their products
     // may keep work on them.
-    for (i, d) in divs[..levels - 1].iter().enumerate() {
+    if !child_divs.is_empty() {
+        let mut plans = [(0usize, 0usize); 2 * MAX_LEVELS];
+        for (i, d) in child_divs.iter().enumerate() {
+            let (dn, qn) = (d.pn.len(), d.qn());
+            plans[2 * i] = (dn, qn + dn);
+            plans[2 * i + 1] = (d.inv().len(), 2 * qn + 1);
+        }
+        m.reserve_powers(&plans[..2 * child_divs.len()]);
+    }
+    for (i, d) in child_divs.iter().enumerate() {
         let (dn, qn) = (d.pn.len(), d.qn());
         m.prepare_power(2 * i, d.pn, qn + dn);
         m.prepare_power(2 * i + 1, d.inv(), 2 * qn + 1);
     }
-    let mut scratch = vec![0; node_scratch_len(&divs, m)];
+    let mut scratch = vec![0; node_scratch_len(child_divs, m)];
     let mut out = Out { buf: out, pos: 0 };
-    node::<L>(
-        &x,
-        n,
-        false,
-        &Tree { divs: &divs, leaf },
-        &mut out,
-        &mut scratch,
-        m,
-    )?;
+    let tree = Tree {
+        divs: child_divs,
+        leaf,
+    };
+    let lo = &lo[..ln];
+    if hn == 0 {
+        node::<L>(lo, root.exp, false, &tree, &mut out, &mut scratch, m)?;
+    } else {
+        node::<L>(
+            &hi[..hn],
+            n - root.exp,
+            false,
+            &tree,
+            &mut out,
+            &mut scratch,
+            m,
+        )?;
+        node::<L>(lo, root.exp, true, &tree, &mut out, &mut scratch, m)?;
+    }
     ones.fill(b'1');
     Ok(zeros + out.pos)
 }
@@ -311,6 +347,7 @@ fn encode_limbs<L: EncodeLeaf>(
 /// The power `BASE^exp`, ready for division: `pn << (64 shift)` is the power shifted left
 /// by `bits`, so that the top bit of `pn` is set, and [`Divisor::inv`] is a reciprocal for
 /// quotients of up to `qn = pn.len() + shift` limbs.
+#[derive(Clone, Copy, Default)]
 struct Divisor<'a> {
     exp: usize,
     shift: usize,
@@ -412,11 +449,14 @@ fn divide(
     let a1 = &a[dn..];
     let a1 = &a1[..trimmed_len(a1)];
     if !a1.is_empty() {
-        // q ≈ floor(a1 * inv / β^qn).
-        let (p, s) = s.split_at_mut(a1.len() + qn + 1);
-        m.mul_power(p, a1, 2 * i + 1, d.inv(), s);
-        let q = &p[qn..];
-        hi[..q.len()].copy_from_slice(q);
+        // q ≈ floor(a1 * inv / β^qn). Keep `p` scoped so the second multiply reuses its
+        // scratch.
+        {
+            let (p, s) = s.split_at_mut(a1.len() + qn + 1);
+            m.mul_power(p, a1, 2 * i + 1, d.inv(), s);
+            let q = &p[qn..];
+            hi[..q.len()].copy_from_slice(q);
+        }
         let ql = trimmed_len(hi);
         // `D = pn β^shift <= β^qn - 1`, so `β^(2 qn) / D > β^qn + 1`.
         // Even one below its floor gives `inv >= β^qn`; `a1 >= 1` then makes q positive.
@@ -466,11 +506,12 @@ fn divide(
 /// Scratch limbs [`divide`] needs.
 fn divide_scratch_len(d: &Divisor<'_>, m: &impl Multiplier) -> usize {
     let (dn, qn) = (d.pn.len(), d.qn());
-    let full = (qn + dn) + m.scratch_len(qn + 1);
+    let estimate = (2 * qn + 1) + m.scratch_len(qn + 1);
+    let full = (qn + dn) + m.scratch_len(qn);
     let wrapped = m
         .wrap_len(dn + 2, qn + dn)
         .map_or(0, |l| 2 * l + m.wrapped_scratch_len(l, qn));
-    (dn + qn) + (2 * qn + 1) + full.max(wrapped)
+    (dn + qn) + estimate.max(full).max(wrapped)
 }
 
 /// `a = (a - b) mod (β^L - 1)`, for `a` and `b` of `L` limbs in `[0, β^L - 1]`.
@@ -825,7 +866,7 @@ fn recip_scratch_len(n: usize, m: &impl Multiplier) -> usize {
         return 2 * n + 1;
     }
     let h = n - (n - 1) / 2;
-    let step = (n + h + 1) + (2 * h + 2) + m.scratch_len(n);
+    let step = (n + h + 1) + m.scratch_len(n).max((2 * h + 2) + m.scratch_len(h + 1));
     (h + 1) + recip_scratch_len(h, m).max(step)
 }
 
@@ -1404,6 +1445,44 @@ mod tests {
                     assert_eq!(&output[..want.len()], want.as_bytes());
                     assert!(output[want.len()..].iter().all(|&v| v == 0xA5));
                     assert!(!m.prepared.is_empty() && m.uses > 0);
+                }
+            }
+        }
+    }
+
+    /// Single-level encodes (`levels == 1`) split at the root divisor into two leaves
+    /// without preparing any child powers or allocating child node scratch, including when
+    /// `hn == 0` (the value fits below `BASE^root.exp` even though `n > leaf`).
+    #[test]
+    fn single_level_encode_and_zero_high_root_half() {
+        // Leaf = 7 chunks (~51 bytes). Pick sizes that hit `levels == 1` (`8..=14` chunks)
+        // across both nonzero and zero root quotients, with Karatsuba and wrapped multipliers.
+        let mut rng = Xoshiro256PlusPlus::seed_from_u64(41);
+        for len in [55, 60, 70, 85, 100] {
+            let mut random = vec![0u8; len];
+            rng.fill_bytes(&mut random);
+            random[0] |= 1;
+            let mut low_top = vec![0u8; len];
+            low_top[0] = 1;
+            for data in [random, vec![0xFF; len], low_top] {
+                let want = bs58::encode(&data).into_string();
+                for wrapped in [false, true] {
+                    let mut got = vec![0xAA; want.len() + 5];
+                    let mut m = PreparedChecked {
+                        len: None,
+                        prepared: Vec::new(),
+                        uses: 0,
+                        wrapped,
+                    };
+                    assert_eq!(
+                        encode_tuned(&data, &mut got, &mut m, 0, 7, Leaves::Horner),
+                        Ok(want.len()),
+                        "len {len}, wrapped {wrapped}"
+                    );
+                    assert_eq!(&got[..want.len()], want.as_bytes());
+                    assert!(got[want.len()..].iter().all(|&b| b == 0xAA));
+                    assert!(m.prepared.is_empty());
+                    assert_eq!(m.uses, 0);
                 }
             }
         }

@@ -12,6 +12,8 @@ pub(crate) mod batched;
 #[cfg(any(feature = "alloc", test, kani))]
 pub(crate) mod dc;
 pub(crate) mod matrix;
+#[cfg(any(all(feature = "alloc", not(feature = "cache")), test, kani))]
+pub(crate) mod stack;
 #[cfg(test)]
 mod tests;
 

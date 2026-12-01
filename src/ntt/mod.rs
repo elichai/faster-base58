@@ -83,10 +83,7 @@ const IFMA_PREPARED_THRESHOLD: usize = if cfg!(feature = "cache") { 640 } else {
 /// and on Wasm only from about 3 KiB (`simd128`) or 4.3 KiB (scalar).
 #[cfg(any(not(feature = "cache"), test, feature = "__internals"))]
 pub(crate) const ENCODE_THRESHOLD: usize = core::cfg_select! {
-    any(
-        all(target_arch = "aarch64", target_endian = "little", target_feature = "neon"),
-        target_arch = "wasm32"
-    ) => radix::MIN_BYTES,
+    target_arch = "wasm32" => radix::MIN_BYTES,
     _ => 4096,
 };
 #[cfg(any(
@@ -230,6 +227,18 @@ pub(crate) struct Ntt {
     shared: Option<&'static Tables>,
     /// Forward transforms of the prepared powers, by index.
     powers: Vec<Option<Prepared>>,
+    /// Backing storage for prepared power transforms when using heap storage.
+    power_data: Vec<i32>,
+    /// Number of `i32` entries already written into the caller-owned power arena.
+    arena_used: usize,
+    /// Whether `powers` entries currently index into the caller-owned arena rather than
+    /// [`Self::power_data`].
+    powers_in_arena: bool,
+    /// Reserved transform points per prime from [`Multiplier::reserve_powers`], applied
+    /// lazily on the first prepared power so calls below the threshold allocate nothing.
+    reserved_power_points: usize,
+    /// Reserved slot count for [`Self::powers`], applied lazily on first prepared power.
+    reserved_power_slots: usize,
 }
 
 impl Ntt {
@@ -251,6 +260,11 @@ impl Ntt {
             #[cfg(feature = "cache")]
             shared: None,
             powers: Vec::new(),
+            power_data: Vec::new(),
+            arena_used: 0,
+            powers_in_arena: false,
+            reserved_power_points: 0,
+            reserved_power_slots: 0,
         }
     }
 
@@ -290,9 +304,29 @@ impl Ntt {
             return None;
         }
         self.ensure_tables();
-        let t = self.initialized_tables();
         let n = 1 << log;
-        let mut data = vec![0; 3 * n];
+        let needed = PRIMES.len() * n;
+        if self.power_data.is_empty() && self.reserved_power_points != 0 {
+            let reserve = PRIMES
+                .len()
+                .saturating_mul(self.reserved_power_points)
+                .max(needed);
+            self.power_data.reserve_exact(reserve);
+        }
+        let offset = self.power_data.len();
+        self.power_data.resize(offset + needed, 0);
+        let t = {
+            #[cfg(feature = "cache")]
+            {
+                self.shared
+                    .unwrap_or_else(|| self.owned.as_ref().expect("ensure_tables runs first"))
+            }
+            #[cfg(not(feature = "cache"))]
+            {
+                self.owned.as_ref().expect("ensure_tables runs first")
+            }
+        };
+        let data = &mut self.power_data[offset..offset + needed];
         for ((f, p), tw) in data.chunks_exact_mut(n).zip(PRIMES).zip(&t.tw) {
             (self.kernels.load)(f, b, p);
             (self.kernels.forward)(f, p, tw);
@@ -301,8 +335,86 @@ impl Ntt {
             log,
             addr: b.as_ptr().addr(),
             len: b.len(),
-            data,
+            offset,
         })
+    }
+
+    /// Like [`Self::prepare_operand`], writing the forward transforms into `arena`.
+    fn prepare_operand_in(&mut self, b: &[u64], len: usize, arena: &mut [u64]) -> Option<Prepared> {
+        if b.len() < self.prepared_threshold {
+            return None;
+        }
+        let log = log_len(len);
+        if log > self.log.expect("prepare runs first") {
+            return None;
+        }
+        self.ensure_tables();
+        let n = 1 << log;
+        let needed = PRIMES.len() * n;
+        let arena_i32 = as_i32(arena);
+        let offset = self.arena_used;
+        assert!(
+            offset
+                .checked_add(needed)
+                .is_some_and(|end| end <= arena_i32.len()),
+            "power arena too small"
+        );
+        self.arena_used = offset + needed;
+        self.powers_in_arena = true;
+        let t = {
+            #[cfg(feature = "cache")]
+            {
+                self.shared
+                    .unwrap_or_else(|| self.owned.as_ref().expect("ensure_tables runs first"))
+            }
+            #[cfg(not(feature = "cache"))]
+            {
+                self.owned.as_ref().expect("ensure_tables runs first")
+            }
+        };
+        let data = &mut arena_i32[offset..offset + needed];
+        for ((f, p), tw) in data.chunks_exact_mut(n).zip(PRIMES).zip(&t.tw) {
+            (self.kernels.load)(f, b, p);
+            (self.kernels.forward)(f, p, tw);
+        }
+        Some(Prepared {
+            log,
+            addr: b.as_ptr().addr(),
+            len: b.len(),
+            offset,
+        })
+    }
+
+    fn plan_powers(&self, plans: &[(usize, usize)]) -> (usize, usize) {
+        let Some(limit) = self.log else {
+            return (0, 0);
+        };
+        let mut total_points = 0usize;
+        let mut max_slot = 0usize;
+        for (i, &(operand_limbs, prod_len)) in plans.iter().enumerate() {
+            if operand_limbs < self.prepared_threshold {
+                continue;
+            }
+            let log = log_len(prod_len);
+            if log <= limit {
+                total_points = total_points.saturating_add(1usize << log);
+                max_slot = i + 1;
+            }
+        }
+        (total_points, max_slot)
+    }
+
+    fn store_power(&mut self, i: usize, f: Option<Prepared>) {
+        if self.powers.len() <= i {
+            if f.is_none() {
+                return;
+            }
+            if self.powers.is_empty() && self.reserved_power_slots > i {
+                self.powers.reserve_exact(self.reserved_power_slots);
+            }
+            self.powers.resize_with(i + 1, || None);
+        }
+        self.powers[i] = f;
     }
 }
 
@@ -319,7 +431,8 @@ struct Prepared {
     /// Address and length of the power, to check that `mul_power` got it.
     addr: usize,
     len: usize,
-    data: Vec<i32>,
+    /// Start index in [`Ntt::power_data`] of this power's `3 * 2^log` values.
+    offset: usize,
 }
 
 impl Prepared {
@@ -328,10 +441,11 @@ impl Prepared {
     }
 
     /// The transforms for prime `j`.
-    fn prime(&self, j: usize) -> &[i32] {
+    fn prime<'a>(&self, data: &'a [i32], j: usize) -> &'a [i32] {
         debug_assert!(j < PRIMES.len());
-        debug_assert_eq!(self.data.len(), PRIMES.len() << self.log);
-        &self.data[j << self.log..(j + 1) << self.log]
+        let start = self.offset + (j << self.log);
+        let end = start + (1 << self.log);
+        &data[start..end]
     }
 }
 
@@ -343,19 +457,49 @@ impl Multiplier for Ntt {
         #[cfg(feature = "cache")]
         self.shared.take();
         self.powers.clear();
+        self.power_data.clear();
+        self.arena_used = 0;
+        self.powers_in_arena = false;
+        self.reserved_power_points = 0;
+        self.reserved_power_slots = 0;
     }
 
+    fn reserve_powers(&mut self, plans: &[(usize, usize)]) -> bool {
+        let (total_points, max_slot) = self.plan_powers(plans);
+        self.reserved_power_points = total_points;
+        self.reserved_power_slots = max_slot;
+        total_points != 0
+    }
+
+    fn reserve_power_arena(&mut self, plans: &[(usize, usize)]) -> usize {
+        let (total_points, max_slot) = self.plan_powers(plans);
+        self.reserved_power_points = 0;
+        self.reserved_power_slots = max_slot;
+        if total_points == 0 {
+            return 0;
+        }
+        // `PRIMES.len() * total_points` `i32`s plus up to 7 limbs for 64-byte alignment
+        // (`as_i32`).
+        PRIMES
+            .len()
+            .saturating_mul(total_points)
+            .div_ceil(2)
+            .saturating_add(7)
+    }
+
+    fn clear_powers(&mut self) {
+        self.powers = Vec::new();
+        self.power_data = Vec::new();
+        self.arena_used = 0;
+        self.powers_in_arena = false;
+        self.reserved_power_points = 0;
+        self.reserved_power_slots = 0;
+    }
     #[inline]
     fn scratch_len(&self, n: usize) -> usize {
         match self.log {
             None => scratch_len(n),
-            Some(log) => {
-                // A later cache lookup may return any larger retained table, including
-                // one initialized concurrently after this scratch is allocated.
-                #[cfg(feature = "cache")]
-                let log = log.max(CACHE_MAX_LOG);
-                capped_scratch_len(n, log)
-            }
+            Some(log) => capped_scratch_len(n, log),
         }
     }
 
@@ -363,8 +507,9 @@ impl Multiplier for Ntt {
         if a.len().min(b.len()) < self.threshold.max(1) {
             return mul::mul(out, a, b, scratch);
         }
+        let limit = self.log.expect("prepare runs first");
         self.ensure_tables();
-        mul_with(
+        mul_with_limit(
             out,
             a,
             b,
@@ -372,26 +517,32 @@ impl Multiplier for Ntt {
             self.initialized_tables(),
             &self.kernels,
             self.threshold,
+            limit,
         );
     }
 
     fn prepare_power(&mut self, i: usize, b: &[u64], len: usize) {
         let f = self.prepare_operand(b, len);
-        if self.powers.len() <= i {
-            if f.is_none() {
-                return;
-            }
-            self.powers.resize_with(i + 1, || None);
+        self.store_power(i, f);
+    }
+
+    fn prepare_power_in(&mut self, i: usize, b: &[u64], len: usize, arena: &mut [u64]) {
+        if arena.is_empty() {
+            self.prepare_power(i, b, len);
+            return;
         }
-        self.powers[i] = f;
+        let f = self.prepare_operand_in(b, len, arena);
+        self.store_power(i, f);
     }
 
     fn mul_power(&mut self, out: &mut [u64], a: &[u64], i: usize, b: &[u64], s: &mut [u64]) {
         // `b` is the prepared power, and the product fits its transforms, so also the
         // tables. When `a` is `b`, the square takes `a`'s transforms from them too.
-        if let Some(f) = self.powers.get(i).and_then(Option::as_ref).filter(|f| {
-            f.is(b) && a.len() >= self.prepared_threshold && log_len(a.len() + b.len()) <= f.log
-        }) {
+        if !self.powers_in_arena
+            && let Some(f) = self.powers.get(i).and_then(Option::as_ref).filter(|f| {
+                f.is(b) && a.len() >= self.prepared_threshold && log_len(a.len() + b.len()) <= f.log
+            })
+        {
             // Preparing `f` initialized the tables, and `prepare` clears both.
             transform(
                 out,
@@ -400,7 +551,38 @@ impl Multiplier for Ntt {
                 s,
                 self.initialized_tables(),
                 &self.kernels,
-                Some(f),
+                Some((f, &self.power_data)),
+            );
+        } else {
+            self.mul(out, a, b, s);
+        }
+    }
+
+    fn mul_power_in(
+        &mut self,
+        out: &mut [u64],
+        a: &[u64],
+        i: usize,
+        b: &[u64],
+        s: &mut [u64],
+        arena: &[u64],
+    ) {
+        if !self.powers_in_arena {
+            self.mul_power(out, a, i, b, s);
+            return;
+        }
+        if let Some(f) = self.powers.get(i).and_then(Option::as_ref).filter(|f| {
+            f.is(b) && a.len() >= self.prepared_threshold && log_len(a.len() + b.len()) <= f.log
+        }) {
+            let data = as_i32_ref(arena);
+            transform(
+                out,
+                a,
+                b,
+                s,
+                self.initialized_tables(),
+                &self.kernels,
+                Some((f, data)),
             );
         } else {
             self.mul(out, a, b, s);
@@ -439,11 +621,15 @@ impl Multiplier for Ntt {
         s: &mut [u64],
     ) {
         self.ensure_tables();
-        let f = self
-            .powers
-            .get(i)
-            .and_then(Option::as_ref)
-            .filter(|f| f.is(b) && log_len(out.len()) <= f.log);
+        let f = (!self.powers_in_arena)
+            .then(|| {
+                self.powers
+                    .get(i)
+                    .and_then(Option::as_ref)
+                    .filter(|f| f.is(b) && log_len(out.len()) <= f.log)
+                    .map(|f| (f, self.power_data.as_slice()))
+            })
+            .flatten();
         wrapped(out, a, b, s, self.initialized_tables(), &self.kernels, f);
     }
 }
@@ -462,7 +648,7 @@ fn wrapped(
     scratch: &mut [u64],
     t: &Tables,
     k: &Kernels,
-    fb: Option<&Prepared>,
+    fb: Option<(&Prepared, &[i32])>,
 ) {
     let l = out.len();
     let n = 2 * l;
@@ -489,8 +675,8 @@ fn wrapped(
     for (j, ((r, p), tw)) in rs.into_iter().zip(PRIMES).zip(&t.tw).enumerate() {
         (k.load)(r, a, p);
         (k.forward)(r, p, tw);
-        if let Some(f) = fb {
-            (k.pointwise)(r, &f.prime(j)[..n], p);
+        if let Some((f, data)) = fb {
+            (k.pointwise)(r, &f.prime(data, j)[..n], p);
         } else {
             (k.load)(tmp, b, p);
             (k.forward)(tmp, p, tw);
@@ -634,6 +820,7 @@ fn log_len(len: usize) -> u32 {
 ///
 /// Uses Karatsuba when the shorter operand is below `threshold` limbs, and splits
 /// products too long for `t`.
+#[cfg(test)]
 pub(crate) fn mul_with(
     out: &mut [u64],
     a: &[u64],
@@ -643,17 +830,36 @@ pub(crate) fn mul_with(
     k: &Kernels,
     threshold: usize,
 ) {
+    mul_with_limit(out, a, b, scratch, t, k, threshold, t.log);
+}
+
+/// [`mul_with`] with transforms capped at `2^limit` points (`5 <= limit <= t.log`), so a
+/// caller borrowing a larger cached table still fits `capped_scratch_len(n, limit)`.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "internal NTT dispatch passes table, kernels, threshold and prepared log cap"
+)]
+fn mul_with_limit(
+    out: &mut [u64],
+    a: &[u64],
+    b: &[u64],
+    scratch: &mut [u64],
+    t: &Tables,
+    k: &Kernels,
+    threshold: usize,
+    limit: u32,
+) {
     debug_assert_eq!(out.len(), a.len() + b.len());
-    debug_assert!(t.log >= 5);
+    debug_assert!((5..=t.log).contains(&limit));
     let (a, b) = if a.len() <= b.len() { (a, b) } else { (b, a) };
     if a.len() < threshold.max(1) {
         mul::mul(out, a, b, scratch);
     } else if 2 * a.len() <= b.len() {
         mul::mul_blocks(out, a, b, scratch, |o, x, y, s| {
-            mul_with(o, x, y, s, t, k, threshold)
+            mul_with_limit(o, x, y, s, t, k, threshold, limit)
         });
-    } else if log_len(a.len() + b.len()) > t.log {
-        split(out, a, b, scratch, t, k, threshold);
+    } else if log_len(a.len() + b.len()) > limit {
+        split(out, a, b, scratch, t, k, threshold, limit);
     } else {
         transform(out, a, b, scratch, t, k, None);
     }
@@ -662,6 +868,10 @@ pub(crate) fn mul_with(
 /// `out = a * b` from the four products of the halves of `a` and of `b`, each a quarter
 /// of the work. Requires `b.len() / 2 < a.len() <= b.len()`. When `a` and `b` are the
 /// same slice, so are the operands of the two diagonal products, so those square too.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "matches mul_with_limit during recursive splitting"
+)]
 fn split(
     out: &mut [u64],
     a: &[u64],
@@ -670,6 +880,7 @@ fn split(
     t: &Tables,
     k: &Kernels,
     threshold: usize,
+    limit: u32,
 ) {
     let (ha, hb) = (a.len() / 2, b.len() / 2);
     let (tmp, scratch) = scratch.split_at_mut(a.len() - ha + b.len() - hb);
@@ -677,7 +888,7 @@ fn split(
     for (i, x) in [(0, &a[..ha]), (ha, &a[ha..])] {
         for (j, y) in [(0, &b[..hb]), (hb, &b[hb..])] {
             let tmp = &mut tmp[..x.len() + y.len()];
-            mul_with(tmp, x, y, scratch, t, k, threshold);
+            mul_with_limit(tmp, x, y, scratch, t, k, threshold, limit);
             // The partial sums never exceed `a * b`, so nothing carries out.
             let carry = mul::add_assign(&mut out[i + j..], tmp);
             debug_assert!(!carry);
@@ -698,7 +909,7 @@ fn transform(
     scratch: &mut [u64],
     t: &Tables,
     k: &Kernels,
-    fb: Option<&Prepared>,
+    fb: Option<(&Prepared, &[i32])>,
 ) {
     let plan = Plan::new(a.len() + b.len());
     if !plan.nega().is_empty() {
@@ -711,7 +922,7 @@ fn transform(
     let tmp = &mut rest[..n];
     let rs = [&mut *r1, &mut *r2, &mut *r3];
     for (j, ((r, p), tw)) in rs.into_iter().zip(PRIMES).zip(&t.tw).enumerate() {
-        let f = fb.map(|f| &f.prime(j)[..n]);
+        let f = fb.map(|(f, data)| &f.prime(data, j)[..n]);
         match f {
             Some(f) if ptr::eq(a, b) => r.copy_from_slice(f),
             _ => {
@@ -815,7 +1026,7 @@ fn pieces(
     t: &Tables,
     k: &Kernels,
     plan: &Plan,
-    fb: Option<&Prepared>,
+    fb: Option<(&Prepared, &[i32])>,
 ) {
     let width = plan.width();
     debug_assert!(2 * out.len() <= width);
@@ -833,7 +1044,7 @@ fn pieces(
     };
     let (r, tmp) = as_i32(scratch).split_at_mut(3 * width);
     for (j, ((r, p), tw)) in r.chunks_exact_mut(width).zip(PRIMES).zip(&t.tw).enumerate() {
-        let f = fb.map(|f| f.prime(j));
+        let f = fb.map(|(f, data)| f.prime(data, j));
         // `x = a b` modulo `x^d + 1` (`nega`) or `x^d - 1`, for `d = x.len()`:
         // `b`'s transform is at `d..2 d` or `..d` in `f` (see [`Prepared`]).
         let mut product = |x: &mut [i32], nega: bool| {
@@ -996,6 +1207,19 @@ fn as_i32(s: &mut [u64]) -> &mut [i32] {
     // SAFETY: `u64` is at least as aligned as `i32`, the new slice covers the same
     // bytes, every bit pattern is a valid `i32`, and the borrow of `s` moves into it.
     unsafe { core::slice::from_raw_parts_mut(s.as_mut_ptr().cast(), 2 * s.len()) }
+}
+
+/// Shared view matching [`as_i32`]'s alignment offset for the same backing slice.
+fn as_i32_ref(s: &[u64]) -> &[i32] {
+    let skip = s.as_ptr().align_offset(64);
+    let s = if skip < 8 && skip <= s.len() {
+        &s[skip..]
+    } else {
+        s
+    };
+    // SAFETY: `u64` is at least as aligned as `i32`, the new slice covers the same
+    // bytes, and every bit pattern is a valid `i32`.
+    unsafe { core::slice::from_raw_parts(s.as_ptr().cast(), 2 * s.len()) }
 }
 
 #[cfg(test)]
@@ -1799,6 +2023,14 @@ mod tests {
             fn prepare(&mut self, len: usize) {
                 self.ntt.prepare(len);
                 self.prepared = self.ntt.log.unwrap();
+            }
+
+            fn reserve_powers(&mut self, plans: &[(usize, usize)]) -> bool {
+                self.ntt.reserve_powers(plans)
+            }
+
+            fn clear_powers(&mut self) {
+                self.ntt.clear_powers();
             }
 
             fn scratch_len(&self, n: usize) -> usize {
