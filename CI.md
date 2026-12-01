@@ -325,9 +325,10 @@ together with the other checks that need no Rust build.
 
 ### Miri jobs
 
-The stock jobs need the pinned nightly with the `miri` component. CI requires an
-exact pass and ignore count for each command; the `grep` patterns in the workflow
-give the counts.
+The stock jobs need the pinned nightly with the `miri` component. CI runs them
+with `--profile miri-ci` (configured in [.config/nextest.toml](.config/nextest.toml))
+and verifies the exact executed pass count from the emitted JUnit XML via
+[`scripts/check_junit.py`](scripts/check_junit.py).
 
 `miri_supported` interprets x86-64 with AVX2 using `cargo-nextest`:
 
@@ -335,11 +336,11 @@ give the counts.
 export RUSTFLAGS='-C target-cpu=x86-64 -C target-feature=+avx2'
 export MIRIFLAGS=-Zmiri-strict-provenance
 cargo +"$nightly" miri setup --target x86_64-unknown-linux-gnu
-cargo +"$nightly" miri nextest run -j4 --target x86_64-unknown-linux-gnu --locked --features __internals --test miri
-cargo +"$nightly" miri nextest run -j4 --target x86_64-unknown-linux-gnu --locked --test tiny_inputs
-cargo +"$nightly" miri nextest run -j4 --target x86_64-unknown-linux-gnu --locked --lib miri_tests::
-cargo +"$nightly" miri nextest run -j4 --target x86_64-unknown-linux-gnu --locked --lib -E 'test(=matrix::x86::tests::kernels_match_portable) | test(=matrix::x86::tests::parse_matches_portable)'
-MIRIFLAGS='-Zmiri-strict-provenance -Zmiri-tree-borrows -Zmiri-seed=1' cargo +"$nightly" miri nextest run -j4 --target x86_64-unknown-linux-gnu --locked --lib miri_tests::
+cargo +"$nightly" miri nextest run -j4 --profile miri-ci --target x86_64-unknown-linux-gnu --locked --features __internals --test miri
+cargo +"$nightly" miri nextest run -j4 --profile miri-ci --target x86_64-unknown-linux-gnu --locked --test tiny_inputs
+cargo +"$nightly" miri nextest run -j4 --profile miri-ci --target x86_64-unknown-linux-gnu --locked --lib miri_tests::
+cargo +"$nightly" miri nextest run -j4 --profile miri-ci --target x86_64-unknown-linux-gnu --locked --lib -E 'test(=matrix::x86::tests::kernels_match_portable) | test(=matrix::x86::tests::parse_matches_portable)'
+MIRIFLAGS='-Zmiri-strict-provenance -Zmiri-tree-borrows -Zmiri-seed=1' cargo +"$nightly" miri nextest run -j4 --profile miri-ci --target x86_64-unknown-linux-gnu --locked --lib miri_tests::
 ```
 
 `miri_x86_avx512` runs the x86 AVX-512/IFMA/VBMI selection in
@@ -357,8 +358,8 @@ python3 scripts/run_custom_miri.py --toolchain "$nightly" --source . --output NE
 export RUSTFLAGS='-C target-cpu=generic'
 export MIRIFLAGS=-Zmiri-strict-provenance
 cargo +"$nightly" miri setup --target aarch64-unknown-linux-gnu
-cargo +"$nightly" miri test --target aarch64-unknown-linux-gnu --locked --lib matrix::neon::tests::panel_matches_portable -- --exact
-cargo +"$nightly" miri nextest run -j4 --target aarch64-unknown-linux-gnu --locked --features __internals,malachite-nz/32_bit_limbs --test miri -E 'test(/^forced_encoder_/)'
+cargo +"$nightly" miri nextest run -j4 --profile miri-ci --target aarch64-unknown-linux-gnu --locked --lib -E 'test(=matrix::neon::tests::panel_matches_portable)'
+cargo +"$nightly" miri nextest run -j4 --profile miri-ci --target aarch64-unknown-linux-gnu --locked --features __internals,malachite-nz/32_bit_limbs --test miri -E 'test(/^forced_encoder_/)'
 ```
 
 `miri_custom` builds the [development interpreter](ci/miri/README.md) and runs
@@ -609,6 +610,7 @@ opens do not start CI; close and reopen them to run the checks.
 | Script | Purpose | Modes | CI job |
 | --- | --- | --- | --- |
 | [`scripts/check_ci_tests.py`](scripts/check_ci_tests.py) | Fails when a public integration test is missing from one of the four explicit test lists in `verification.yml` | `--self-test` | `lint`, `measurement_tools` |
+| [`scripts/check_junit.py`](scripts/check_junit.py) | Verifies exact executed pass counts and zero failures/errors/skips in a `cargo-nextest` JUnit XML report | `--expected N`, `--consume`, `--self-test` | `lint`, `miri_supported`, `miri_arm_panel` |
 | [`scripts/check_package.py`](scripts/check_package.py) | Checks the packaged `.crate`: allowed paths, required files, 2 MiB budget, license and feature metadata | `--self-test`; package directory (default `target/package`) | `lint` |
 | [`scripts/check_public_api.py`](scripts/check_public_api.py) | Compiles downstream fixtures against seven feature profiles: normal API, `internals` namespace, removed paths, owned and checked methods | `--self-test` (needs `--output`, compiles nothing) | `tests`, `measurement_tools` (self-test) |
 | [`scripts/check_simd_inlining.py`](scripts/check_simd_inlining.py) | Fails when the out-of-line crate functions of a library differ from [check_simd_inlining.txt](scripts/check_simd_inlining.txt); reads symbols only | `--build DIR`; `CONFIG=LIBRARY`; `--list LIBRARY`; `--compare OLD NEW`; `--self-test`; `--nm` | `simd_inlining`, `measurement_tools` (self-test) |
@@ -659,6 +661,7 @@ directory.
 ```sh
 python3 -B scripts/check_ci_tests.py
 python3 -B scripts/check_ci_tests.py --self-test
+python3 -B scripts/check_junit.py --self-test
 python3 -B scripts/check_package.py --self-test
 python3 -B scripts/check_public_api.py --self-test --output NEW_DIR
 python3 -B scripts/check_simd_inlining.py --self-test

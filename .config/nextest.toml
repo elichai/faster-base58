@@ -1,0 +1,7 @@
+# CI profile for stock Miri jobs: preserves default-miri timeouts and emits
+# structured JUnit XML so workflow checks verify exact executed test counts
+# without scraping nextest's human-formatted summary lines.
+[profile.miri-ci]
+inherits = "default-miri"
+junit.path = "junit.xml"
+junit.store-success-output = true
