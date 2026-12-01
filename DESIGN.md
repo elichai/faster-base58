@@ -258,16 +258,17 @@ power from those transforms, without a forward transform. Prepared powers do not
 share one arena, which would save little peak memory.
 Skipped prepared powers do not grow metadata, but still clear an existing slot.
 Karatsuba scratch is `5*n + 64` limbs. Within the transform domain, NTT scratch
-uses the nondecreasing workspace envelope of every plan through a product of
-`2*n` limbs, plus 128 spare limbs and clipped at `12*n + 128`. The envelope
-retains the previous one-piece maximum when a two-piece plan needs less space.
+uses the workspace of `Plan::new(2*n)` (which grows monotonically across cyclic,
+one-piece and two-piece plans because `pieces()` carves `sums` buffers only when
+an operand can exceed 8 cyclic blocks), plus 128 spare limbs and clipped at
+`12*n + 128`.
 After preparation it is also capped using the maximum supported transform length:
 direct products fit the envelope at that limit, while larger products split and
 use a temporary plus the ordinary envelope of their half-sized children. For
 `cap = 2^(log - 2)`, operands through `cap` use the ordinary envelope. Larger
-operands use `max(8*cap + 128, n + 1 + ordinary(ceil(n/2)))`. This evaluates the
-ordinary envelope once; its `8*n + 128` to `12*n + 128` bounds make an additional
-Karatsuba maximum and ordinary-envelope minimum redundant. A cacheable request
+operands use `max(8*cap + 128, n + 1 + ordinary(ceil(n/2)), 5*n + 64)`. This
+evaluates the ordinary envelope once and includes Karatsuba explicitly for
+`n >> cap`. A cacheable request
 uses the largest cacheable log for this bound: another thread may install a
 larger table before the first product. Both bounds cover Karatsuba and preserve
 the DC, block and split inequalities.
