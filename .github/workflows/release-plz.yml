@@ -31,7 +31,7 @@ jobs:
           # shortcut: token-authored release PRs skip CI, close/reopen them to run checks
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: Sync standalone Cargo.lock files on the release PR
-        if: steps.release-plz.outputs.pr != ''
+        if: steps.release-plz.outputs.prs_created == 'true' && fromJSON(steps.release-plz.outputs.pr).head_branch != ''
         env:
           PR_HEAD_BRANCH: ${{ fromJSON(steps.release-plz.outputs.pr).head_branch }}
         run: |
