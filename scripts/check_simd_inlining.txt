@@ -31,7 +31,6 @@ faster_base58::encode::dc::divide::<faster_base58::ntt::Ntt>
 faster_base58::encode::dc::newton::<faster_base58::ntt::Ntt>
 faster_base58::encode::dc::recip_scratch_len::<faster_base58::ntt::Ntt>
 faster_base58::encode::dc::reciprocal::<faster_base58::ntt::Ntt>
-faster_base58::mul::fold_wrapped
 faster_base58::mul::mul_with
 faster_base58::ntt::crt
 faster_base58::ntt::crt::carry_out
@@ -195,6 +194,7 @@ faster_base58::mul_ifma::avx512::kernel_tf::<12>
 faster_base58::dc::dc::<faster_base58::dc::horner::HornerLeaf, faster_base58::ntt::Ntt>
 faster_base58::dc::decode_value::<faster_base58::dc::horner::HornerLeaf, faster_base58::ntt::Ntt>
 faster_base58::dc::mul_add_chunks
+faster_base58::mul::fold_wrapped
 # AVX2 Matrix encoder/decoder conversion, parser and panels.
 faster_base58::encode::matrix::x86::convert_avx2
 faster_base58::matrix::x86::avx2
@@ -205,6 +205,7 @@ faster_base58::matrix::x86::parse_avx2
 faster_base58::matrix::x86::sse41
 
 [aarch64]
+faster_base58::mul::fold_wrapped
 # NEON NTT kernels and the Matrix encoder's cold carry fallback. NEON is part of
 # the aarch64 baseline, so out-of-line copies keep their vector instructions.
 faster_base58::ntt::neon::fill_chunk_twiddles
