@@ -19,6 +19,7 @@
 <faster_base58::ntt::Ntt as faster_base58::dc::Multiplier>::prepare_power
 <faster_base58::ntt::Ntt as faster_base58::dc::Multiplier>::scratch_len
 <faster_base58::ntt::Ntt as faster_base58::dc::Multiplier>::wrap_len
+<faster_base58::ntt::Plan>::width
 <faster_base58::ntt::radix::Arithmetic>::multiply_add
 <faster_base58::ntt::tables::Tables>::new
 <faster_base58::ntt::tables::Twiddles>::inverse

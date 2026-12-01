@@ -571,18 +571,17 @@ impl Kernels {
 ///   largest power of two. A cyclic plan needs `2 L` limbs: `L = p`, or `p > 7 L / 8`,
 ///   except for `L <= 256` where the minimum cyclic rest prevents splitting;
 ///   those small cyclic plans also fit `12 n + 128` directly.
-///   One negacyclic piece needs `2 t + 7 c / 2` limbs, including both sums arrays,
-///   with `c <= t / 2` and `p > t + c / 2` when `c > 64`: at most `3 p` limbs.
-///   When `c = 64`, the excess over `3 p` is at most 72 limbs (`t >= 128`).
-///   Two pieces need `11 t / 4 + 7 c / 2`, with `c <= t / 4` and `p > 3 t / 2`,
-///   below `3 p`. Adding rounding and at most 7 alignment limbs ([`as_i32`]) fits
-///   `12 n + 128` in every case. Squares reuse the temporary for large inverse roots.
-/// - Within the transform limit, use the workspace's running maximum through
-///   `Plan::new(2 n)`: `2 L` for cyclic plans, `2 t + 7 c / 2` for one piece,
-///   and the preceding one-piece maximum `15 t / 4` for two pieces. This covers
-///   every smaller product without the drop between one and two pieces.
-///   With 128 spare limbs and the linear cap, the result is between
-///   `8 n + 128` and `12 n + 128`. Larger inputs keep the linear bound.
+///   One negacyclic piece needs `sums + 2 t + 3 c / 2` limbs, where `sums` is `0`, `c`,
+///   or `2 c` depending on whether operands can exceed [`SUMS_BLOCKS`] blocks of `c`: at
+///   most `11 t / 4` limbs (at `c = t / 2`, `sums = 0`). Two pieces need
+///   `sums + 11 t / 4 + 3 c / 2 <= 25 t / 8` limbs (at `c = t / 4`, `sums = 0`).
+///   Each plan's workspace grows monotonically from `t` through `2 t`
+///   (`2 t < 11 t / 4 < 25 t / 8 < 4 t`). Adding rounding and at most 7 alignment limbs
+///   ([`as_i32`]) fits `12 n + 128` in every case. Squares reuse the temporary for large
+///   inverse roots.
+/// - Within the transform limit, the workspace for `Plan::new(2 n)` already dominates
+///   every smaller product. With 128 spare limbs and the linear cap, the result is
+///   between `8 n + 128` and `12 n + 128`. Larger inputs keep the linear bound.
 /// - Blocks (`2 a <= b`): `2 a + scratch_len(a) <= 14 a + 128 <= 7 n + 128`.
 /// - Split (`b / 2 < a <= b`): at most `b + 1` limbs, then products of at most
 ///   `ceil(b / 2)` limbs: at most `7 b + 135 <= 8 b + 128` since `b >= 9`
@@ -596,8 +595,7 @@ pub(crate) fn scratch_len(n: usize) -> usize {
         let plan = Plan::new(2 * n);
         let prefix = match plan.k {
             0 => 2 * plan.cyc,
-            1 => 2 * plan.nega[0] + 7 * (plan.cyc / 2),
-            _ => 15 * (plan.nega[0] / 4),
+            _ => pieces_sums_limbs(&plan) + (3 * plan.width() + plan.nega[0]) / 2,
         };
         (prefix + 128).min(linear)
     } else {
@@ -612,17 +610,19 @@ pub(crate) fn scratch_len(n: usize) -> usize {
 /// children have at most `ceil(n / 2)` limbs. Blocks use at most `n` limbs before a
 /// child of at most `n / 2`. The second term covers both using the ordinary envelope
 /// for those children, and satisfies the growth needed by `dc_scratch_len` too.
-/// At a power-of-two `cap`, the ordinary envelope is `8 * cap + 128`. For
-/// `n > cap >= 8`, the child term dominates Karatsuba and both remaining terms
-/// are at most the ordinary envelope, so its outer minimum is redundant.
-/// Requires `5 <= log <= MAX_LOG` and a representable ordinary `12 * n + 128`.
+/// At a power-of-two `cap`, the ordinary envelope is `8 * cap + 128`. When `n >> cap`,
+/// the child term can dip below Karatsuba's `5 * n + 64`, so `mul::scratch_len(n)` is
+/// included explicitly. Requires `5 <= log <= MAX_LOG` and a representable ordinary
+/// `12 * n + 128`.
 #[inline]
 fn capped_scratch_len(n: usize, log: u32) -> usize {
     let cap = 1usize << (log - 2);
     if n <= cap {
         scratch_len(n)
     } else {
-        (8 * cap + 128).max(n + 1 + scratch_len(n.div_ceil(2)))
+        (8 * cap + 128)
+            .max(n + 1 + scratch_len(n.div_ceil(2)))
+            .max(mul::scratch_len(n))
     }
 }
 
@@ -823,13 +823,17 @@ fn pieces(
 ) {
     let width = plan.width();
     debug_assert!(2 * out.len() <= width);
-    let (sa, scratch) = scratch.split_at_mut(plan.cyc);
-    let (sb, scratch) = scratch.split_at_mut(plan.cyc);
-    let sa = sums(sa, a);
-    let sb = if ptr::eq(a, b) || fb.is_some() {
-        None
+    let (sa, scratch) = if needs_sums(plan.cyc, a) {
+        let (s, scratch) = scratch.split_at_mut(plan.cyc);
+        (sums(s, a), scratch)
     } else {
-        sums(sb, b)
+        (None, scratch)
+    };
+    let (sb, scratch) = if !ptr::eq(a, b) && fb.is_none() && needs_sums(plan.cyc, b) {
+        let (s, scratch) = scratch.split_at_mut(plan.cyc);
+        (sums(s, b), scratch)
+    } else {
+        (None, scratch)
     };
     let (r, tmp) = as_i32(scratch).split_at_mut(3 * width);
     for (j, ((r, p), tw)) in r.chunks_exact_mut(width).zip(PRIMES).zip(&t.tw).enumerate() {
@@ -933,6 +937,26 @@ fn fold(dst: &mut [i32], limbs: &[u64], p: Prime, w: Option<&[i32]>, k: &Kernels
 /// summing from two blocks made the 144 KiB encode 2% slower on the M5 Pro, where most
 /// cyclic rests have 2 to 5.
 const SUMS_BLOCKS: usize = 8;
+
+#[inline]
+fn needs_sums(cyc: usize, limbs: &[u64]) -> bool {
+    limbs.len() > SUMS_BLOCKS * (cyc / 2)
+}
+
+/// Maximum limbs `pieces` can carve out for [`sums`] buffers on `plan`: each operand
+/// triggers `sums` only when `limbs.len() > SUMS_BLOCKS * (cyc / 2)`, so at most one
+/// triggers when `width <= 2 * SUMS_BLOCKS * cyc` and neither when `width <= SUMS_BLOCKS * cyc`.
+#[inline]
+fn pieces_sums_limbs(plan: &Plan) -> usize {
+    let one = SUMS_BLOCKS * plan.cyc;
+    if plan.width() > 2 * one {
+        2 * plan.cyc
+    } else if plan.width() > one {
+        plan.cyc
+    } else {
+        0
+    }
+}
 
 /// The coefficients of `limbs` modulo `x^d - 1`, for `d = s.len()`, which is even, summed
 /// exactly in `s`: each sum is below `2^32` times the number of blocks of `d`. `None` if
@@ -1168,19 +1192,22 @@ mod tests {
     #[test]
     fn scratch_budget_and_plan_bounds() {
         assert!(scratch_len(1 << 18) * 8 <= 16 * 1024 * 1024 + 1024);
-        assert!(scratch_len(286_720) <= 2_556_032);
+        assert!(scratch_len(286_720) <= 2_424_960);
         let mut prefix = 0;
         for len in 1..=1 << (MAX_LOG - 1) {
             let plan = Plan::new(len);
             let needed = if plan.nega().is_empty() {
                 2 * plan.cyc + 7
             } else {
-                2 * plan.cyc + (3 * plan.width() + plan.nega[0]) / 2 + 7
+                pieces_sums_limbs(&plan) + (3 * plan.width() + plan.nega[0]) / 2 + 7
             };
             prefix = prefix.max(needed);
             let n = len.div_ceil(2);
             assert!(prefix <= scratch_len(n), "product {len}, scratch {prefix}");
             assert!(n / 2 + scratch_len(n / 2) <= scratch_len(n));
+            if n >= 2 {
+                assert!(2 * (n / 2) + scratch_len(n / 2) <= scratch_len(n));
+            }
             if n >= 9 {
                 assert!(n + 1 + scratch_len(n.div_ceil(2)) <= scratch_len(n));
             }
