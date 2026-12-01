@@ -68,24 +68,21 @@ fn fill_chunk_twiddles(local: &mut [i32; L1_BLOCK], tw: &Twiddles, g: usize, p: 
         if base + m <= lo.len() {
             dst.copy_from_slice(&lo[base..base + m]);
         } else {
+            // Guaranteed by the `tables.rs` compile-time assert: `(g + 1) * 8 <= FACTOR_LO_LEN`,
+            // so `base + m > lo.len()` implies power-of-two `m >= 16`.
+            debug_assert!(m >= 16 && m <= lo.len());
             let f = tw.get(base, p);
             let fq = p.wq(f);
-            if m < 4 {
-                for (d, &w) in dst.iter_mut().zip(&lo[..m]) {
-                    *d = p.balance(p.mont(w, f, fq));
-                }
-            } else {
-                let (fv, fqv) = (i32x4_splat(f), i32x4_splat(fq));
-                let bc = [qv, fv];
-                let sp = lo.as_ptr();
-                let dp = dst.as_mut_ptr();
-                for i in (0..m).step_by(4) {
-                    let [qv, fv] = fresh(&bc);
-                    // SAFETY: `m` is a power of two >= 4 and `m <= lo.len()`, so `i + 4 <= m`.
-                    unsafe {
-                        let w = ld(sp.add(i));
-                        st(dp.add(i), balance(mont(w, fv, fqv, qv), qv, hv, neg_hv));
-                    }
+            let (fv, fqv) = (i32x4_splat(f), i32x4_splat(fq));
+            let bc = [qv, fv];
+            let sp = lo.as_ptr();
+            let dp = dst.as_mut_ptr();
+            for i in (0..m).step_by(4) {
+                let [qv, fv] = fresh(&bc);
+                // SAFETY: `m` is a power of two >= 16 and `m <= lo.len()`, so `i + 4 <= m`.
+                unsafe {
+                    let w = ld(sp.add(i));
+                    st(dp.add(i), balance(mont(w, fv, fqv, qv), qv, hv, neg_hv));
                 }
             }
         }
@@ -842,5 +839,30 @@ mod tests {
         garner_two(&mut a1, &mut a2);
         crate::ntt::radix::garner_two_portable(&mut b1, &mut b2);
         assert_eq!((a1, a2), (b1, b2), "garner_two");
+    }
+
+    /// Chunk twiddle materialization matches `Twiddles::get` through `MAX_LOG = 23`,
+    /// including `g >= 1024` where `m == 16` takes the factored path.
+    #[test]
+    fn fill_chunk_twiddles_matches_get_at_max_log() {
+        use crate::ntt::tables::{MAX_LOG, Tables};
+        let tables = Tables::new(MAX_LOG);
+        let max_g = (1usize << (MAX_LOG - L1_BLOCK.trailing_zeros())) - 1;
+        for (p, tw) in PRIMES.into_iter().zip(&tables.tw) {
+            for g in [8, 512, 1024, max_g] {
+                let mut local = [i32::MIN; L1_BLOCK];
+                fill_chunk_twiddles(&mut local, tw, g, p);
+                let mut s = 0u32;
+                let mut m = 1usize;
+                while m < L1_BLOCK {
+                    let base = g << s;
+                    for b in 0..m {
+                        assert_eq!(local[m + b], tw.get(base + b, p), "g {g}, m {m}, b {b}");
+                    }
+                    s += 1;
+                    m *= 2;
+                }
+            }
+        }
     }
 }

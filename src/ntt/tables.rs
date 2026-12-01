@@ -160,7 +160,15 @@ const fn balance(x: u64, q: u64) -> i32 {
 pub(crate) const FACTOR_SHIFT: u32 = 14;
 pub(crate) const FACTOR_LO_LEN: usize = 1 << FACTOR_SHIFT;
 
-const _: () = assert!(FACTOR_SHIFT >= 11 && FACTOR_SHIFT < MAX_LOG - 1);
+const _: () = {
+    assert!(FACTOR_SHIFT >= 11 && FACTOR_SHIFT < MAX_LOG - 1);
+    // Every valid transform up to `MAX_LOG` has chunk base `g < 2^MAX_LOG / L1_BLOCK`
+    // (for cyclic, negacyclic, and `inv_idx(g)`). Requiring `max_chunks * 8 <= FACTOR_LO_LEN`
+    // guarantees `(g + 1) * m <= lo.len()` for all `m <= 8`, so any factored stage in
+    // `fill_chunk_twiddles` has power-of-two `m >= 16`.
+    let max_chunks = 1usize << (MAX_LOG - super::portable::L1_BLOCK.trailing_zeros());
+    assert!(max_chunks * 8 <= FACTOR_LO_LEN);
+};
 
 /// Fills `buf` of power-of-two length `len` with `zeta[i << shift_offset]` for `0 <= i < len`,
 /// balanced in `[-(q - 1) / 2, (q - 1) / 2]`.
