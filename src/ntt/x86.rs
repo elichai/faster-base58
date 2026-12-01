@@ -85,16 +85,6 @@ pub(super) unsafe fn avx512_with(
     )
 }
 
-/// [`super::radix::garner_two_portable`] compiled for AVX2.
-///
-/// # Safety
-///
-/// The CPU must support AVX2.
-#[target_feature(enable = "avx2")]
-pub(super) unsafe fn garner_two_avx2(r1: &mut [i32], r2: &mut [i32]) {
-    super::radix::garner_two_portable(r1, r2);
-}
-
 /// All portable kernels compiled for AVX2, when this CPU has AVX2.
 pub(super) fn kernels() -> Option<super::Kernels> {
     if !crate::cpu::avx2() {
