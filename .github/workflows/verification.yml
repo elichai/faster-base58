@@ -87,9 +87,6 @@ jobs:
       - name: Base58Check documentation examples
         run: cargo test --locked --doc --features check ${{ matrix.caches.public_args }} ${{ matrix.profile.args }}
       - name: Compile every benchmark
-        env:
-          # Compile-only check; fat LTO adds minutes without executing benchmarks.
-          CARGO_PROFILE_RELEASE_LTO: 'off'
         run: cargo build --locked --features ${{ matrix.caches.features }},check --benches ${{ matrix.profile.args }}
 
   big_endian:
@@ -150,9 +147,7 @@ jobs:
       - run: cargo nextest run --locked --test api --test builders --test no_alloc --test tiny_inputs --test public_properties --test bitcoin_core --test owned_output --test radix_boundaries ${{ matrix.caches.public_args }}
       - run: cargo nextest run --locked --test api --test builders --test no_alloc --test tiny_inputs --test public_properties --test bitcoin_core --test owned_output --test radix_boundaries ${{ matrix.caches.public_args }} --release
       - run: cargo test --locked --doc ${{ matrix.caches.public_args }}
-      - env:
-          CARGO_PROFILE_RELEASE_LTO: 'off'
-        run: cargo build --locked --release --features ${{ matrix.caches.features }} --benches
+      - run: cargo build --locked --release --features ${{ matrix.caches.features }} --benches
 
   portability:
     runs-on: ubuntu-26.04
