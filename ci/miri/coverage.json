@@ -5,7 +5,9 @@
     "probes": ["x86::variable_right64", "x86::variable_left64", "x86::multiply_low52", "x86::multiply_high52", "x86::permute2_d512", "x86::permute2_b256", "x86::permute_q512", "x86::permute2_q512", "x86::permute_b256"],
     "library_tests": ["ntt::miri_tests::selected_simd_transform_paths", "ntt::cache_policy_tests::feature_policy_and_owned_override_select_table_source", "mul_ifma::tests::finish_sequential_carry", "encode::matrix::x86::tests::alphabet_every_digit", "encode::matrix::x86::tests::shift_every_count", "matrix::x86::tests::kernels_match_portable", "matrix::x86::tests::parse_matches_portable"],
     "features": "__internals",
-    "integration_tests": ["actual_ifma_shapes", "all_backends_malformed", "forced_encoder_leaves"]
+    "integration_tests": ["actual_ifma_shapes", "all_backends_malformed", "forced_encoder_horner_64", "forced_encoder_horner_129", "forced_encoder_matrix_64", "forced_encoder_matrix_129"],
+    "compact_library_tests": ["mul_ifma::tests::finish_sequential_carry", "ntt::miri_tests::selected_simd_transform_paths"],
+    "compact_integration_tests": ["actual_ifma_shapes"]
   },
   "arm": {
     "target": "aarch64-unknown-linux-gnu",
@@ -13,7 +15,7 @@
     "probes": ["arm::rounded_shift32", "arm::shift_insert32", "arm::shift_insert16", "arm::table_extend1", "arm::table_extend4", "arm::halving_subtract32"],
     "library_tests": ["ntt::miri_tests::selected_simd_transform_paths", "ntt::cache_policy_tests::feature_policy_and_owned_override_select_table_source", "encode::matrix::neon::tests::matches_scalar", "matrix::neon::tests::parse_matches_portable", "matrix::neon::tests::panel_matches_portable"],
     "features": "__internals,malachite-nz/32_bit_limbs",
-    "integration_tests": ["all_backends_malformed", "forced_encoder_leaves"]
+    "integration_tests": ["all_backends_malformed", "forced_encoder_horner_64", "forced_encoder_horner_129", "forced_encoder_matrix_64", "forced_encoder_matrix_129"]
   },
   "buffer_cases": [
     "buffer_cases::bytes_0", "buffer_cases::bytes_1", "buffer_cases::bytes_7", "buffer_cases::bytes_8",

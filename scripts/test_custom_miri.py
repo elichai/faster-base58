@@ -76,7 +76,8 @@ class CoverageGuardTests(unittest.TestCase):
         self.record.write_text(json.dumps(dict(pins=self.pins, prepared_only=False,
             compiler=str(self.compiler), cargo=str(self.compiler / 'bin/cargo'), artifacts=artifacts)))
 
-    def run_fixture(self, suite, listed, zero=False, skip=None, plan_only=False, compact=False, toolchain=None):
+    def run_fixture(self, suite, listed, zero=False, skip=None, plan_only=False, compact=False,
+                    toolchain=None, jobs=None, expect_ok=False):
         (self.fixture / 'ci/miri/coverage.json').write_text(json.dumps(self.coverage))
         env = os.environ.copy()
         env.update(FAKE_CARGO_COMMIT=self.pins['cargo_commit'], FAKE_RUSTC_COMMIT=self.pins['compiler_commit'],
@@ -100,9 +101,11 @@ class CoverageGuardTests(unittest.TestCase):
             command.append('--plan-only')
         if compact:
             command.append('--compact')
+        if jobs is not None:
+            command += ['--jobs', str(jobs)]
         with owned_process(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
             stdout, stderr = child.communicate(timeout=30)
-        if plan_only:
+        if plan_only or expect_ok:
             self.assertEqual(child.returncode, 0, (stdout, stderr, str(self.root)))
         else:
             self.assertNotEqual(child.returncode, 0, (stdout, stderr, str(self.root)))
@@ -194,6 +197,47 @@ class CoverageGuardTests(unittest.TestCase):
 
     def test_vbmi_skip_cannot_hide_in_one_passing_test(self):
         self.check_isa_skip('no AVX-512 VBMI on this CPU: VBMI kernels not run')
+
+    def test_compact_suite_requires_compact_flag(self):
+        error = self.run_fixture('compact', [], compact=False)
+        self.assertIn('compact suite requires --compact', error)
+        self.assertFalse(self.calls.exists())
+
+    def test_compact_suite_plans_only_ifma_targets(self):
+        self.run_fixture('compact', [], plan_only=True, compact=True, toolchain='nightly-2026-11-29')
+        result = json.loads((self.root / 'result/run.json').read_text())
+        commands = result['planned_commands']
+        self.assertEqual(len(commands),
+                         len(self.coverage['x86']['compact_library_tests'])
+                         + len(self.coverage['x86']['compact_integration_tests']))
+        for command in commands:
+            features = command[command.index('--features') + 1].split(',')
+            self.assertIn('compact', features)
+
+    def test_parallel_jobs_prebuilds_and_preserves_order(self):
+        self.run_fixture('compact', [], compact=True, toolchain='nightly-2026-11-29',
+                         jobs=2, expect_ok=True)
+        result = json.loads((self.root / 'result/run.json').read_text())
+        self.assertTrue(result['passed'])
+        self.assertEqual(result['jobs'], 2)
+        names = [row['name'] for row in result['commands']]
+        expected = (['build-lib', 'build-miri']
+                    + self.coverage['x86']['compact_library_tests']
+                    + self.coverage['x86']['compact_integration_tests'])
+        self.assertEqual(names, expected)
+        self.assertTrue(all(row['passed'] for row in result['commands']))
+
+    def test_parallel_jobs_rejects_zero(self):
+        error = self.run_fixture('kernels', [], jobs=0)
+        self.assertIn('jobs must be at least 1', error)
+        self.assertFalse(self.calls.exists())
+
+    def test_parallel_jobs_fails_on_isa_skip(self):
+        self.run_fixture('compact', [], compact=True, toolchain='nightly-2026-11-29',
+                         jobs=2, skip='skipped: no AVX-512 IFMA')
+        result = json.loads((self.root / 'result/run.json').read_text())
+        self.assertNotIn('passed', result)
+        self.assertTrue(any(not row['passed'] and row['skip_messages'] for row in result['commands']))
 
     def check_isa_skip(self, message):
         self.coverage['x86']['probes'] = ['x86::probe']

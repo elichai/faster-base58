@@ -34,7 +34,6 @@ env:
   CARGO_FUZZ_VERSION: '0.13.2'
   KANI_VERSION: '0.68.0'
   WASMTIME_VERSION: '50.0.1'
-  CROSS_REVISION: 74e99b2223de06166f8cdcc1af7f1308ec52baf4
   RUSTUP_TOOLCHAIN_INSTALL_MASTER_VERSION: '1.12.2'
 
 defaults:
@@ -88,6 +87,9 @@ jobs:
       - name: Base58Check documentation examples
         run: cargo test --locked --doc --features check ${{ matrix.caches.public_args }} ${{ matrix.profile.args }}
       - name: Compile every benchmark
+        env:
+          # Compile-only check; fat LTO adds minutes without executing benchmarks.
+          CARGO_PROFILE_RELEASE_LTO: 'off'
         run: cargo build --locked --features ${{ matrix.caches.features }},check --benches ${{ matrix.profile.args }}
 
   big_endian:
@@ -96,8 +98,10 @@ jobs:
     env:
       # Fewer cases than native rows: QEMU emulation makes each case slow.
       PROPTEST_CASES: '128'
-      CROSS_BUILD_ENV_PASSTHROUGH: PROPTEST_CASES
-      CROSS_TARGET_POWERPC64_UNKNOWN_LINUX_GNU_IMAGE: ghcr.io/cross-rs/powerpc64-unknown-linux-gnu@sha256:4a5e41791b27c3fc159a63fe35c299d8f4e272a56e0793d10d500e8c59f43839
+      CARGO_TARGET_POWERPC64_UNKNOWN_LINUX_GNU_LINKER: powerpc64-linux-gnu-gcc
+      CARGO_TARGET_POWERPC64_UNKNOWN_LINUX_GNU_RUNNER: qemu-ppc64
+      CC_powerpc64_unknown_linux_gnu: powerpc64-linux-gnu-gcc
+      QEMU_LD_PREFIX: /usr/powerpc64-linux-gnu
     strategy:
       fail-fast: false
       matrix:
@@ -105,17 +109,22 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/cache-cargo-sources
-      - run: rustc -vV
-      - name: Install pinned cross
-        run: cargo install --locked --git https://github.com/cross-rs/cross --rev ${{ env.CROSS_REVISION }} cross
+      - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
+        with:
+          tool: cargo-nextest@${{ env.CARGO_NEXTEST_VERSION }}
       - run: sudo apt-get update
-      - run: sudo apt-get install -y qemu-user-binfmt
+      - run: sudo apt-get install -y gcc-powerpc64-linux-gnu qemu-user-binfmt
+      - run: rustc -vV
+      - run: rustup target add powerpc64-unknown-linux-gnu
       - name: Enable BE child processes for cold-cache tests
         run: |
           sudo /usr/lib/systemd/systemd-binfmt /usr/lib/binfmt.d/qemu-ppc64.conf
           grep -q '^flags:.*F' /proc/sys/fs/binfmt_misc/qemu-ppc64
-      - name: Big-endian unit, API, property, and documentation tests
-        run: cross test --locked --target powerpc64-unknown-linux-gnu --features ${{ matrix.features }}
+      - name: Big-endian unit, API, and property tests
+        # Nextest runs separate QEMU processes across host cores, avoiding in-process QEMU threading.
+        run: cargo nextest run --locked --target powerpc64-unknown-linux-gnu --features ${{ matrix.features }} --lib --tests
+      - name: Big-endian documentation tests
+        run: cargo test --locked --target powerpc64-unknown-linux-gnu --features ${{ matrix.features }} --doc
 
   compact:
     env:
@@ -141,7 +150,9 @@ jobs:
       - run: cargo nextest run --locked --test api --test builders --test no_alloc --test tiny_inputs --test public_properties --test bitcoin_core --test owned_output --test radix_boundaries ${{ matrix.caches.public_args }}
       - run: cargo nextest run --locked --test api --test builders --test no_alloc --test tiny_inputs --test public_properties --test bitcoin_core --test owned_output --test radix_boundaries ${{ matrix.caches.public_args }} --release
       - run: cargo test --locked --doc ${{ matrix.caches.public_args }}
-      - run: cargo build --locked --release --features ${{ matrix.caches.features }} --benches
+      - env:
+          CARGO_PROFILE_RELEASE_LTO: 'off'
+        run: cargo build --locked --release --features ${{ matrix.caches.features }} --benches
 
   portability:
     runs-on: ubuntu-26.04
@@ -377,33 +388,36 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/cache-cargo-sources
+      - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
+        with:
+          tool: cargo-nextest@${{ env.CARGO_NEXTEST_VERSION }}
       - uses: ./.github/actions/nightly-toolchain
         with:
           components: miri
       - run: cargo +${{ env.RUST_NIGHTLY }} miri setup --target x86_64-unknown-linux-gnu
       - run: |
           set -e -o pipefail
-          cargo +${{ env.RUST_NIGHTLY }} miri test --target x86_64-unknown-linux-gnu --locked --features __internals --test miri 2>&1 | tee "$RUNNER_TEMP/miri-supported-buffers.log"
-          grep -Eq '^test result: ok\. 5 passed; 0 failed; 14 ignored;' "$RUNNER_TEMP/miri-supported-buffers.log"
+          cargo +${{ env.RUST_NIGHTLY }} miri nextest run -j4 --target x86_64-unknown-linux-gnu --locked --features __internals --test miri 2>&1 | tee "$RUNNER_TEMP/miri-supported-buffers.log"
+          grep -Eq 'Summary \[.*\] 8 tests run: 8 passed, 14 skipped$' "$RUNNER_TEMP/miri-supported-buffers.log"
       - run: |
           set -e -o pipefail
-          cargo +${{ env.RUST_NIGHTLY }} miri test --target x86_64-unknown-linux-gnu --locked --test tiny_inputs 2>&1 | tee "$RUNNER_TEMP/miri-supported-tiny.log"
-          grep -Eq '^test result: ok\. 2 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/miri-supported-tiny.log"
+          cargo +${{ env.RUST_NIGHTLY }} miri nextest run -j4 --target x86_64-unknown-linux-gnu --locked --test tiny_inputs 2>&1 | tee "$RUNNER_TEMP/miri-supported-tiny.log"
+          grep -Eq 'Summary \[.*\] 2 tests run: 2 passed, 0 skipped$' "$RUNNER_TEMP/miri-supported-tiny.log"
       - run: |
           set -e -o pipefail
-          cargo +${{ env.RUST_NIGHTLY }} miri test --target x86_64-unknown-linux-gnu --locked --lib miri_tests:: 2>&1 | tee "$RUNNER_TEMP/miri-supported-core.log"
-          grep -Eq '^test result: ok\. 2 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/miri-supported-core.log"
+          cargo +${{ env.RUST_NIGHTLY }} miri nextest run -j4 --target x86_64-unknown-linux-gnu --locked --lib miri_tests:: 2>&1 | tee "$RUNNER_TEMP/miri-supported-core.log"
+          grep -Eq 'Summary \[.*\] 2 tests run: 2 passed, [0-9]+ skipped$' "$RUNNER_TEMP/miri-supported-core.log"
       - run: |
           set -e -o pipefail
-          cargo +${{ env.RUST_NIGHTLY }} miri test --target x86_64-unknown-linux-gnu --locked --lib -- matrix::x86::tests::kernels_match_portable matrix::x86::tests::parse_matches_portable --exact 2>&1 | tee "$RUNNER_TEMP/miri-supported-avx2.log"
-          grep -Eq '^test result: ok\. 2 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/miri-supported-avx2.log"
+          cargo +${{ env.RUST_NIGHTLY }} miri nextest run -j4 --target x86_64-unknown-linux-gnu --locked --lib -E 'test(=matrix::x86::tests::kernels_match_portable) | test(=matrix::x86::tests::parse_matches_portable)' 2>&1 | tee "$RUNNER_TEMP/miri-supported-avx2.log"
+          grep -Eq 'Summary \[.*\] 2 tests run: 2 passed, [0-9]+ skipped$' "$RUNNER_TEMP/miri-supported-avx2.log"
       - name: Alternate alias model and seed
         env:
           MIRIFLAGS: -Zmiri-strict-provenance -Zmiri-tree-borrows -Zmiri-seed=1
         run: |
           set -e -o pipefail
-          cargo +${{ env.RUST_NIGHTLY }} miri test --target x86_64-unknown-linux-gnu --locked --lib miri_tests:: 2>&1 | tee "$RUNNER_TEMP/miri-supported-tree.log"
-          grep -Eq '^test result: ok\. 2 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/miri-supported-tree.log"
+          cargo +${{ env.RUST_NIGHTLY }} miri nextest run -j4 --target x86_64-unknown-linux-gnu --locked --lib miri_tests:: 2>&1 | tee "$RUNNER_TEMP/miri-supported-tree.log"
+          grep -Eq 'Summary \[.*\] 2 tests run: 2 passed, [0-9]+ skipped$' "$RUNNER_TEMP/miri-supported-tree.log"
 
   miri_x86_avx512:
     runs-on: ubuntu-26.04
@@ -432,7 +446,7 @@ jobs:
           --toolchain "${{ env.RUST_NIGHTLY }}"
           --source . --output "$RUNNER_TEMP/miri-x86-all"
           --target-dir "$RUNNER_TEMP/miri-x86-target"
-          --arch x86 --alias-model tree --seed 1 --suite all
+          --arch x86 --alias-model tree --seed 1 --suite all --jobs 4
           ${{ matrix.cache.args }}
       - name: Alternate alias model and seed for x86 kernels
         if: matrix.suite == 'main'
@@ -442,7 +456,7 @@ jobs:
           --source . --output "$RUNNER_TEMP/miri-x86-alternate"
           --target-dir "$RUNNER_TEMP/miri-x86-target"
           --sysroot "$RUNNER_TEMP/miri-x86-all/sysroot"
-          --arch x86 --alias-model stacked --seed 7 --suite kernels
+          --arch x86 --alias-model stacked --seed 7 --suite kernels --jobs 4
           ${{ matrix.cache.args }}
       - name: Compact IFMA kernels with Tree Borrows
         if: matrix.suite == 'compact'
@@ -451,7 +465,7 @@ jobs:
           --toolchain "${{ env.RUST_NIGHTLY }}"
           --source . --output "$RUNNER_TEMP/miri-x86-compact-tree"
           --target-dir "$RUNNER_TEMP/miri-x86-target"
-          --arch x86 --alias-model tree --seed 1 --suite kernels --compact
+          --arch x86 --alias-model tree --seed 1 --suite compact --compact --jobs 4
           ${{ matrix.cache.args }}
       - name: Compact IFMA kernels with Stacked Borrows
         if: matrix.suite == 'compact'
@@ -461,7 +475,7 @@ jobs:
           --source . --output "$RUNNER_TEMP/miri-x86-compact-stacked"
           --target-dir "$RUNNER_TEMP/miri-x86-target"
           --sysroot "$RUNNER_TEMP/miri-x86-compact-tree/sysroot"
-          --arch x86 --alias-model stacked --seed 7 --suite kernels --compact
+          --arch x86 --alias-model stacked --seed 7 --suite compact --compact --jobs 4
           ${{ matrix.cache.args }}
       - name: Retain x86 stock Miri logs
         if: always()
@@ -489,6 +503,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/cache-cargo-sources
+      - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
+        with:
+          tool: cargo-nextest@${{ env.CARGO_NEXTEST_VERSION }}
       - run: sudo apt-get update
       - run: sudo apt-get install -y gcc-aarch64-linux-gnu
       - uses: ./.github/actions/nightly-toolchain
@@ -501,8 +518,8 @@ jobs:
           grep -Eq '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/miri-arm-panel.log"
       - run: |
           set -e -o pipefail
-          cargo +${{ env.RUST_NIGHTLY }} miri test --target aarch64-unknown-linux-gnu --locked --features __internals,malachite-nz/32_bit_limbs --test miri forced_encoder_leaves -- --exact 2>&1 | tee "$RUNNER_TEMP/miri-arm-forced-leaves.log"
-          grep -Eq '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/miri-arm-forced-leaves.log"
+          cargo +${{ env.RUST_NIGHTLY }} miri nextest run -j4 --target aarch64-unknown-linux-gnu --locked --features __internals,malachite-nz/32_bit_limbs --test miri -E 'test(/^forced_encoder_/)' 2>&1 | tee "$RUNNER_TEMP/miri-arm-forced-leaves.log"
+          grep -Eq 'Summary \[.*\] 4 tests run: 4 passed, [0-9]+ skipped$' "$RUNNER_TEMP/miri-arm-forced-leaves.log"
 
   miri_custom:
     runs-on: ubuntu-26.04
@@ -533,15 +550,24 @@ jobs:
           toolchain=$(jq -r .cargo_toolchain ci/miri/pins.json)
           echo "MIRI_CARGO_TOOLCHAIN=$toolchain" >> "$GITHUB_ENV"
           rustup toolchain install "$toolchain" --profile minimal
+      - name: Restore cached compiler installer from main
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/faster-base58/custom-miri-installer
+          key: custom-miri-installer-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ci/miri/pins.json') }}
       - name: Pinned compiler installer
-        run: >-
-          cargo +"$MIRI_CARGO_TOOLCHAIN" install --locked
-          rustup-toolchain-install-master --version ${{ env.RUSTUP_TOOLCHAIN_INSTALL_MASTER_VERSION }}
-          --root "$RUNNER_TEMP/custom-miri-installer"
+        run: |
+          installer="$HOME/.cache/faster-base58/custom-miri-installer/bin/rustup-toolchain-install-master"
+          if [ ! -x "$installer" ]; then
+            cargo +"$MIRI_CARGO_TOOLCHAIN" install --locked \
+              rustup-toolchain-install-master --version ${{ env.RUSTUP_TOOLCHAIN_INSTALL_MASTER_VERSION }} \
+              --root "$HOME/.cache/faster-base58/custom-miri-installer"
+          fi
+          "$installer" --version
       - name: Matching compiler in an isolated Rustup home
         run: |
           mkdir -p "$RUNNER_TEMP/custom-miri-rustup/toolchains"
-          RUSTUP_HOME="$RUNNER_TEMP/custom-miri-rustup" "$RUNNER_TEMP/custom-miri-installer/bin/rustup-toolchain-install-master" --channel nightly --name custom-miri-df87fa660 -c rust-src -c rustc-dev -c llvm-tools -- df87fa6604e33760d4703cccc777a2281bf15a2d
+          RUSTUP_HOME="$RUNNER_TEMP/custom-miri-rustup" "$HOME/.cache/faster-base58/custom-miri-installer/bin/rustup-toolchain-install-master" --channel nightly --name custom-miri-df87fa660 -c rust-src -c rustc-dev -c llvm-tools -- df87fa6604e33760d4703cccc777a2281bf15a2d
       - name: Build reviewed development interpreter
         run: |
           compiler=$(RUSTUP_HOME="$RUNNER_TEMP/custom-miri-rustup" rustup run custom-miri-df87fa660 rustc --print sysroot)
@@ -553,7 +579,7 @@ jobs:
           --build-record "$RUNNER_TEMP/custom-miri-build/build.json"
           --source . --output "$RUNNER_TEMP/custom-miri-all"
           --target-dir "$RUNNER_TEMP/custom-miri-target"
-          --arch arm --alias-model tree --seed 1 --suite all
+          --arch arm --alias-model tree --seed 1 --suite all --jobs 4
           ${{ matrix.cache.args }}
       - name: Alternate alias model and seed for AArch64 kernels
         run: >-
@@ -562,7 +588,7 @@ jobs:
           --source . --output "$RUNNER_TEMP/custom-miri-alternate"
           --target-dir "$RUNNER_TEMP/custom-miri-target"
           --sysroot "$RUNNER_TEMP/custom-miri-all/sysroot"
-          --arch arm --alias-model stacked --seed 7 --suite kernels
+          --arch arm --alias-model stacked --seed 7 --suite kernels --jobs 4
           ${{ matrix.cache.args }}
       - name: Retain custom interpreter records and artifacts
         if: always()
@@ -696,41 +722,48 @@ jobs:
       id-token: write
     env:
       PROPTEST_CASES: '512'
+      # Source-based coverage uses embedded LLVM coverage maps, not DWARF debuginfo.
+      CARGO_PROFILE_DEV_DEBUG: '0'
       RUSTFLAGS: -C target-cpu=${{ matrix.cpu }}
     # codecov.yml counts these uploads.
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { runner: ubuntu-26.04, arch: x86, cpu: generic, name: default-generic, features: '__internals' }
-          - { runner: ubuntu-26.04, arch: x86, cpu: generic, name: cache-generic, features: '__internals,cache' }
-          - { runner: ubuntu-26.04, arch: x86, cpu: native, name: cache-native, features: '__internals,cache,compact' }
-          - { runner: ubuntu-26.04-arm, arch: arm, cpu: generic, name: default-generic, features: '__internals' }
-          - { runner: ubuntu-26.04-arm, arch: arm, cpu: generic, name: cache-generic, features: '__internals,cache' }
+          - { runner: ubuntu-26.04, arch: x86, cpu: generic, name: default-generic, features: '__internals', no_alloc: true }
+          - { runner: ubuntu-26.04, arch: x86, cpu: generic, name: cache-generic, features: '__internals,cache', no_alloc: false }
+          - { runner: ubuntu-26.04, arch: x86, cpu: native, name: cache-native, features: '__internals,cache,compact', no_alloc: true }
+          - { runner: ubuntu-26.04-arm, arch: arm, cpu: generic, name: default-generic, features: '__internals', no_alloc: true }
+          - { runner: ubuntu-26.04-arm, arch: arm, cpu: generic, name: cache-generic, features: '__internals,cache', no_alloc: false }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/cache-cargo-sources
       - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
         with:
           tool: cargo-llvm-cov@${{ env.CARGO_LLVM_COV_VERSION }}
+      - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
+        with:
+          tool: cargo-nextest@${{ env.CARGO_NEXTEST_VERSION }}
       - run: rustc -vV
       - run: rustup component add llvm-tools-preview
+      # Nextest runs each test in its own process, avoiding cross-thread cache-line contention on LLVM coverage counters.
       - name: Run unit and integration suites and export source coverage
         run: >-
-          cargo llvm-cov --locked --features ${{ matrix.features }},check
+          cargo llvm-cov nextest --locked --features ${{ matrix.features }},check
           --lib --tests
           --lcov --output-path proptests.lcov
           --ignore-filename-regex '/(registry|rustc|rustlib)/|/fuzz/|/tests/|/ntt/internals/diagnostics\.rs$'
       - name: Run public suites without allocation and export source coverage
+        if: matrix.no_alloc
         run: >-
-          cargo llvm-cov --locked --no-default-features --features check
+          cargo llvm-cov nextest --locked --no-default-features --features check
           --test no_alloc --test tiny_inputs --test public_properties --test bitcoin_core
           --lcov --output-path no-alloc.lcov
           --ignore-filename-regex '/(registry|rustc|rustlib)/|/fuzz/|/tests/'
       - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           use_oidc: true
-          files: proptests.lcov,no-alloc.lcov
+          files: ${{ matrix.no_alloc && 'proptests.lcov,no-alloc.lcov' || 'proptests.lcov' }}
           flags: tests
           fail_ci_if_error: true
       - if: always()

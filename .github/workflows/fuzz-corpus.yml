@@ -77,10 +77,11 @@ jobs:
       - id: revision
         run: echo "revision=$(git -C .fuzz-corpus rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
-  # Replays the seeds and the pinned corpus without mutation, one job per row and
-  # target, in an ASan build with source coverage. A crash, ASan report or oracle
-  # mismatch fails `cargo fuzz coverage`. candidate_smoke replays the minimized
-  # corpus in the same rows before publication.
+  # Replays the seeds and the pinned corpus without mutation in an ASan build with
+  # source coverage. Heavy encode targets run solo; the faster decode and check
+  # targets share one build per row. A crash, ASan report or oracle mismatch fails
+  # `cargo fuzz coverage`. candidate_smoke replays the minimized corpus in the same
+  # rows before publication.
   fuzz_coverage:
     needs: corpus_snapshot
     # Replays omit compare tracing: it only guides mutation (replays do not use the
@@ -95,11 +96,15 @@ jobs:
     # `src/api.rs` (proptest_coverage keeps a native row). Code that differs without
     # cache (owned tables, plan constants) does not depend on the architecture, so
     # one cache-off row covers it. candidate_smoke must keep the same rows;
-    # codecov.yml counts the uploads (rows x targets).
+    # codecov.yml counts the uploads (rows x lanes).
     strategy:
       fail-fast: false
       matrix:
-        fuzz_target: [encode_all, decode_all, encode_full_width, encode_radix_full_width, check_all, decode_full_width]
+        lane:
+          - { name: encode_all, targets: encode_all }
+          - { name: encode_full_width, targets: encode_full_width }
+          - { name: encode_radix_full_width, targets: encode_radix_full_width }
+          - { name: decode_and_check, targets: 'check_all decode_all decode_full_width' }
         row:
           - { runner: ubuntu-26.04, triple: x86_64-unknown-linux-gnu, cpu: generic, label: default, features: 'full-width,check' }
           - { runner: ubuntu-26.04, triple: x86_64-unknown-linux-gnu, cpu: generic, label: cache, features: 'full-width,cache,check' }
@@ -141,35 +146,41 @@ jobs:
       # instrumented, Malachite took 69% of a 1 MiB radix input, which then ran
       # 6.9x slower (M5, 2026-11-11).
       - name: Replay with ASan and report source coverage
+        id: replay
         env:
           RUSTC_WRAPPER: ${{ github.workspace }}/fuzz/oracle_rustc.py
-          TARGET: ${{ matrix.fuzz_target }}
+          TARGETS: ${{ matrix.lane.targets }}
         run: |
           host="$(rustup run ${{ env.RUST_NIGHTLY }} rustc -vV | sed -n 's/^host: //p')"
           llvm_dir="$(rustup run ${{ env.RUST_NIGHTLY }} rustc --print sysroot)/lib/rustlib/$host/bin"
-          binary="target/coverage/${{ matrix.row.triple }}/release/$TARGET"
-          profile="fuzz/coverage/$TARGET/coverage.profdata"
           ignore='-ignore-filename-regex=/(registry|rustc|rustlib)/|/fuzz/|/tests/|/ntt/internals/diagnostics\.rs$'
-          cargo +${{ env.RUST_NIGHTLY }} fuzz coverage --verbose --sanitizer address --no-trace-compares --debug-assertions --strip-dead-code=false --target ${{ matrix.row.triple }} --target-dir target/coverage --no-default-features --features "${{ matrix.row.features }}" "$TARGET" "fuzz/corpus/$TARGET" -- -timeout=120 -rss_limit_mb=4096
-          "$llvm_dir/llvm-cov" report "$binary" -instr-profile="$profile" "$ignore" > "fuzz/coverage/$TARGET/report.txt"
-          if [[ "$TARGET" == encode* ]]; then
-            "$llvm_dir/llvm-cov" report "$binary" -instr-profile="$profile" src/ntt/radix.rs > "fuzz/coverage/$TARGET/radix.txt"
-          fi
-          "$llvm_dir/llvm-cov" export -format=lcov "$binary" -instr-profile="$profile" "$ignore" > "fuzz/coverage/$TARGET/lcov.info"
+          lcov_files=()
+          for TARGET in $TARGETS; do
+            binary="target/coverage/${{ matrix.row.triple }}/release/$TARGET"
+            profile="fuzz/coverage/$TARGET/coverage.profdata"
+            cargo +${{ env.RUST_NIGHTLY }} fuzz coverage --verbose --sanitizer address --no-trace-compares --debug-assertions --strip-dead-code=false --target ${{ matrix.row.triple }} --target-dir target/coverage --no-default-features --features "${{ matrix.row.features }}" "$TARGET" "fuzz/corpus/$TARGET" -- -timeout=120 -rss_limit_mb=4096
+            "$llvm_dir/llvm-cov" report "$binary" -instr-profile="$profile" "$ignore" > "fuzz/coverage/$TARGET/report.txt"
+            if [[ "$TARGET" == encode* ]]; then
+              "$llvm_dir/llvm-cov" report "$binary" -instr-profile="$profile" src/ntt/radix.rs > "fuzz/coverage/$TARGET/radix.txt"
+            fi
+            "$llvm_dir/llvm-cov" export -format=lcov "$binary" -instr-profile="$profile" "$ignore" > "fuzz/coverage/$TARGET/lcov.info"
+            lcov_files+=("fuzz/coverage/$TARGET/lcov.info")
+          done
+          echo "lcov_files=$(IFS=,; echo "${lcov_files[*]}")" >> "$GITHUB_OUTPUT"
       # Fork pull requests get no OIDC token; scheduled and dispatched runs would
       # add uploads beyond the count in codecov.yml.
       - if: github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           use_oidc: true
-          files: fuzz/coverage/${{ matrix.fuzz_target }}/lcov.info
+          files: ${{ steps.replay.outputs.lcov_files }}
           flags: fuzz
           fail_ci_if_error: true
       - name: Retain coverage records
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: fuzz-coverage-${{ matrix.row.triple }}-${{ matrix.row.cpu }}-${{ matrix.row.label }}-${{ matrix.fuzz_target }}
+          name: fuzz-coverage-${{ matrix.row.triple }}-${{ matrix.row.cpu }}-${{ matrix.row.label }}-${{ matrix.lane.name }}
           path: fuzz/coverage
           if-no-files-found: error
           retention-days: 14

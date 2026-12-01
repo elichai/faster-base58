@@ -51,19 +51,21 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--arch', choices=['arm', 'x86'], required=True)
     parser.add_argument('--alias-model', choices=['stacked', 'tree'], default='tree')
-    parser.add_argument('--suite', choices=['all', 'probes', 'kernels', 'buffers'], default='all')
+    parser.add_argument('--suite', choices=['all', 'probes', 'kernels', 'compact', 'buffers'], default='all')
     parser.add_argument('--seed', type=int, default=1)
     parser.add_argument('--cache', action='store_true')
     parser.add_argument('--compact', action='store_true')
     parser.add_argument('--offline', action='store_true')
     parser.add_argument('--sysroot', type=Path, help='reuse an explicit compatible sysroot without setup')
     parser.add_argument('--target-dir', type=Path, help='reuse an isolated Cargo target directory')
+    parser.add_argument('--jobs', '-j', type=int, default=1, help='parallel Miri test workers')
     parser.add_argument('--plan-only', action='store_true')
     parser.add_argument('--min-free-mib', type=int, default=2048)
     args = parser.parse_args()
     repository = Path(__file__).resolve().parents[1]
     coverage = json.loads((repository / 'ci/miri/coverage.json').read_text())
     require(0 <= args.seed < 2**32, 'seed must fit u32')
+    require(args.jobs >= 1, 'jobs must be at least 1')
     require(args.min_free_mib >= 2048, 'the disk guard must retain at least 2 GiB')
     source, destination = args.source.resolve(), args.output.resolve()
     require(not destination.exists(), 'use a new output directory; old evidence is retained')
@@ -95,6 +97,11 @@ def main():
         for field in ['library_tests', 'integration_tests']:
             require(bool(selected[field]) and len(selected[field]) == len(set(selected[field])),
                     'kernel suite must be nonempty and unique: ' + field)
+    if args.suite == 'compact':
+        require(args.compact, 'compact suite requires --compact')
+        for field in ['compact_library_tests', 'compact_integration_tests']:
+            require(bool(selected.get(field)) and len(selected[field]) == len(set(selected[field])),
+                    'compact suite must be nonempty and unique: ' + field)
     env = os.environ.copy()
     build_jobs = env.get('CARGO_BUILD_JOBS', '1')
     for name in ['RUSTFLAGS', 'CARGO_ENCODED_RUSTFLAGS', 'RUSTUP_TOOLCHAIN', 'RUSTC_WRAPPER',
@@ -144,20 +151,38 @@ def main():
     sysroot_manifest = sysroot_files(sysroot, selected['target']) if args.sysroot else None
     base = miri_prefix + ['test', '--locked', '--target', selected['target'],
             '--features', selected['features'] + (',cache' if args.cache else '') + (',compact' if args.compact else '')]
-    commands = []
+    setup_commands = []
+    test_commands = []
     if not args.sysroot:
-        commands.append(('setup', miri_prefix + ['setup', '--target', selected['target']], None))
+        setup_commands.append(('setup', miri_prefix + ['setup', '--target', selected['target']], None))
     if args.suite in ['all', 'probes']:
-        commands.append(('discover-probes', base + ['--test', 'miri_intrinsics', '--', '--list'], 'discover-probes'))
-        commands += [(name, base + ['--test', 'miri_intrinsics', name, '--', '--exact'], 'one') for name in selected['probes']]
+        setup_commands.append(('discover-probes', base + ['--test', 'miri_intrinsics', '--', '--list'], 'discover-probes'))
+        test_commands += [(name, base + ['--test', 'miri_intrinsics', name, '--', '--exact'], 'one') for name in selected['probes']]
+    has_lib = False
+    has_miri_integration = False
     if args.suite in ['all', 'kernels']:
-        commands += [(name, base + ['--lib', name, '--', '--exact'], 'one') for name in selected['library_tests']]
-        commands += [(name, base + ['--test', 'miri', name, '--', '--exact'], 'one') for name in selected['integration_tests']]
+        has_lib = True
+        has_miri_integration = True
+        test_commands += [(name, base + ['--lib', name, '--', '--exact'], 'one') for name in selected['library_tests']]
+        test_commands += [(name, base + ['--test', 'miri', name, '--', '--exact'], 'one') for name in selected['integration_tests']]
+    if args.suite == 'compact':
+        has_lib = True
+        has_miri_integration = True
+        test_commands += [(name, base + ['--lib', name, '--', '--exact'], 'one') for name in selected['compact_library_tests']]
+        test_commands += [(name, base + ['--test', 'miri', name, '--', '--exact'], 'one') for name in selected['compact_integration_tests']]
+    has_discover_buffers = False
     if args.suite in ['all', 'buffers']:
         cases = coverage['buffer_cases']
         require(len(cases) == len(set(cases)) == 14, 'expected all 14 named buffer cases')
-        commands.append(('discover-buffers', base + ['--test', 'miri', '--', '--list'], 'discover'))
-        commands += [(name, base + ['--test', 'miri', name, '--', '--ignored', '--exact'], 'one') for name in cases]
+        setup_commands.append(('discover-buffers', base + ['--test', 'miri', '--', '--list'], 'discover'))
+        has_discover_buffers = True
+        test_commands += [(name, base + ['--test', 'miri', name, '--', '--ignored', '--exact'], 'one') for name in cases]
+    if args.jobs > 1:
+        if has_lib:
+            setup_commands.append(('build-lib', base + ['--lib', '--no-run'], 'build'))
+        if has_miri_integration and not has_discover_buffers:
+            setup_commands.append(('build-miri', base + ['--test', 'miri', '--no-run'], 'build'))
+    commands = setup_commands + test_commands
     require(any(expected == 'one' for _, _, expected in commands), 'requested suite selected no tests')
     for _, command, expected in commands:
         if expected == 'one':
@@ -167,7 +192,7 @@ def main():
         interpreter='custom' if args.build_record else 'stock',
         build_record_sha256=digest(args.build_record) if args.build_record else None,
         pins=pins, toolchain=args.toolchain, arch=args.arch,
-        cache=args.cache, compact=args.compact,
+        cache=args.cache, compact=args.compact, jobs=args.jobs,
         actual_compiler_version=compiler_version, actual_cargo_version=cargo_version,
         actual_miri_version=miri_version, toolchain_files=toolchain_files,
         alias_model=args.alias_model, seed=args.seed, suite=args.suite, environment=configured,
@@ -178,29 +203,17 @@ def main():
     (destination / 'run.json').write_text(json.dumps(receipt, indent=2) + '\n')
     if args.plan_only:
         return
-    for index, (name, command, expected) in enumerate(commands):
+
+    def check_preconditions():
         require(shutil.disk_usage(destination).free >= args.min_free_mib * 1024**2, 'insufficient free disk')
         require(source_files(source) == snapshots, 'crate source changed during the run')
         if args.build_record:
             for tool in ['miri', 'cargo-miri']:
                 require(digest(tools[tool]) == record['artifacts'][tool]['sha256'], 'custom tool changed during the run')
-        print('Miri ' + name, flush=True)
-        log = destination / f'{index:02}.log'
-        start = time.monotonic()
-        guard = None
-        with log.open('x') as stream:
-            with owned_process(command, cwd=source, env=env, stdout=stream,
-                               stderr=subprocess.STDOUT) as process:
-                while process.poll() is None:
-                    if shutil.disk_usage(destination).free < args.min_free_mib * 1024**2:
-                        guard = 'free_disk_below_floor'
-                    elif time.monotonic() - start > 1200:
-                        guard = 'test_deadline'
-                    if guard:
-                        break
-                    time.sleep(2)
+
+    def evaluate(name, command, expected, log, returncode, guard, elapsed):
         text = log.read_text()
-        passed = process.returncode == 0 and guard is None
+        passed = returncode == 0 and guard is None
         skipped = skip_messages(text) if expected == 'one' else []
         if expected == 'one':
             passed = passed and len(re.findall(r'^test result: ok\. 1 passed; 0 failed; 0 ignored;', text, re.M)) == 1
@@ -212,18 +225,83 @@ def main():
             found = re.findall(r'^(buffer_cases::[^\s:]+): test$', text, re.M)
             passed = passed and len(found) == 14 and set(found) == set(coverage['buffer_cases'])
         passed = passed and source_files(source) == snapshots
-        passed = passed and all(digest(Path(path)) == expected for path, expected in toolchain_files.items())
-        if passed and name == 'setup':
-            sysroot_manifest = sysroot_files(sysroot, selected['target'])
-            receipt['sysroot']['files'] = sysroot_manifest
-        receipt['commands'].append(dict(name=name, expectation=expected, argv=command, passed=passed, exit_code=process.returncode,
-            skip_messages=skipped, guard=guard, log_sha256=digest(log), elapsed_seconds=time.monotonic()-start))
+        passed = passed and all(digest(Path(path)) == expected_hash for path, expected_hash in toolchain_files.items())
+        return dict(name=name, expectation=expected, argv=command, passed=passed, exit_code=returncode,
+            skip_messages=skipped, guard=guard, log_sha256=digest(log), elapsed_seconds=elapsed)
+
+    rows = {}
+
+    def flush_receipt():
+        receipt['commands'] = [rows[i] for i in sorted(rows)]
         (destination / 'run.json').write_text(json.dumps(receipt, indent=2) + '\n')
-        require(passed, 'Miri command failed or selected coverage was missing: ' + str(log))
+
+    def run_batch(indexed_commands, max_workers):
+        nonlocal sysroot_manifest
+        pending = list(indexed_commands)
+        active = []
+        failed_log = None
+        try:
+            while (pending and failed_log is None) or active:
+                while pending and len(active) < max_workers and failed_log is None:
+                    index, (name, command, expected) = pending.pop(0)
+                    check_preconditions()
+                    print('Miri ' + name, flush=True)
+                    log = destination / f'{index:02}.log'
+                    stream = log.open('x')
+                    ctx = owned_process(command, cwd=source, env=env, stdout=stream, stderr=subprocess.STDOUT)
+                    try:
+                        process = ctx.__enter__()
+                    except BaseException:
+                        stream.close()
+                        raise
+                    active.append((index, name, command, expected, log, stream, ctx, process, time.monotonic()))
+                progressed = False
+                still_active = []
+                for slot in active:
+                    index, name, command, expected, log, stream, ctx, process, start = slot
+                    guard = None
+                    if process.poll() is None:
+                        if shutil.disk_usage(destination).free < args.min_free_mib * 1024**2:
+                            guard = 'free_disk_below_floor'
+                        elif time.monotonic() - start > 1200:
+                            guard = 'test_deadline'
+                        elif failed_log is not None:
+                            guard = 'aborted_after_failure'
+                        if guard is None:
+                            still_active.append(slot)
+                            continue
+                    progressed = True
+                    try:
+                        ctx.__exit__(None, None, None)
+                    finally:
+                        stream.close()
+                    row = evaluate(name, command, expected, log, process.returncode, guard, time.monotonic() - start)
+                    if row['passed'] and name == 'setup':
+                        sysroot_manifest = sysroot_files(sysroot, selected['target'])
+                        receipt['sysroot']['files'] = sysroot_manifest
+                    rows[index] = row
+                    flush_receipt()
+                    if not row['passed'] and failed_log is None:
+                        failed_log = log
+                active = still_active
+                if active and not progressed:
+                    time.sleep(0.2)
+        finally:
+            for _, _, _, _, _, stream, ctx, _, _ in active:
+                try:
+                    ctx.__exit__(None, None, None)
+                finally:
+                    stream.close()
+        if failed_log is not None:
+            require(False, 'Miri command failed or selected coverage was missing: ' + str(failed_log))
+
+    setup_count = len(setup_commands)
+    run_batch(list(enumerate(setup_commands)), 1)
+    run_batch([(setup_count + i, item) for i, item in enumerate(test_commands)], args.jobs)
     require(sysroot_files(sysroot, selected['target']) == sysroot_manifest, 'Miri sysroot changed during the run')
     receipt['sysroot']['unchanged_after_tests'] = True
     receipt['passed'] = True
-    (destination / 'run.json').write_text(json.dumps(receipt, indent=2) + '\n')
+    flush_receipt()
 
 
 if __name__ == '__main__':
