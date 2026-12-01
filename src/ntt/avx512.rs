@@ -1135,7 +1135,7 @@ unsafe fn forward_stage_dispatch_v<V: V16, const ALL_TWIDDLES: bool>(
 }
 
 /// Materializes chunk-local twiddles `local[(1 << s) + b] = zeta[(g << s) + b]` into
-/// `local[1..L1_BLOCK]` for chunk base `g >= 1`.
+/// `local[1..L1_BLOCK]` for chunk base `g >= 1` (`g < 2^MAX_LOG / L1_BLOCK`).
 ///
 /// Safety: `V` values may be created.
 #[inline(always)]
@@ -1145,14 +1145,12 @@ unsafe fn fill_chunk_twiddles_v<V: V16>(
     g: usize,
     p: Prime,
     c: &Consts<V>,
-    c2: &Consts<[V; 2]>,
 ) {
     let lo = tw.lo();
     let lp = lo.as_ptr();
     let dp = local.as_mut_ptr();
     // SAFETY: caller permits V creation.
     let (h, neg_h) = unsafe { (V::splat(p.q / 2), V::splat(-(p.q / 2))) };
-    let (h2, neg_h2) = ([h, h], [neg_h, neg_h]);
     let mut s = 0u32;
     let mut m = 1usize;
     while m < L1_BLOCK {
@@ -1161,38 +1159,24 @@ unsafe fn fill_chunk_twiddles_v<V: V16>(
             // SAFETY: `base + m <= lo.len()`, `2 * m <= L1_BLOCK`, and buffers are disjoint.
             unsafe { core::ptr::copy_nonoverlapping(lp.add(base), dp.add(m), m) };
         } else {
+            // Guaranteed by the `tables.rs` compile-time assert: `(g + 1) * 8 <= FACTOR_LO_LEN`,
+            // so `base + m > lo.len()` implies power-of-two `m >= 16`.
+            debug_assert!(m >= 16 && m <= lo.len());
             let f = tw.get(base, p);
             let fq = p.wq(f);
-            if m < 16 {
-                let mut i = 0;
-                while i < m {
-                    // SAFETY: `i < m <= lo.len()` and `m + i < L1_BLOCK`.
-                    unsafe { *dp.add(m + i) = p.balance(p.mont(*lp.add(i), f, fq)) };
-                    i += 1;
-                }
-            } else if m == 16 {
-                // SAFETY: `m == 16 <= lo.len()`, `m + 16 <= L1_BLOCK`, and caller permits V.
+            // SAFETY: caller permits V creation.
+            let (fv, fqv) = unsafe { (V::splat(f), V::splat(fq)) };
+            let mut i = 0;
+            while i < m {
+                // SAFETY: `m` is a power of two >= 16 and `m <= lo.len()`, so `i + 16 <= m`
+                // and `m + i + 16 <= L1_BLOCK`.
                 unsafe {
-                    let (fv, fqv) = (V::splat(f), V::splat(fq));
-                    let w = V::load(lp);
+                    let w = V::load(lp.add(i));
                     mont_paired(w, fv, fqv, c.q)
                         .balance(c.q, h, neg_h)
-                        .store(dp.add(m));
+                        .store(dp.add(m + i));
                 }
-            } else {
-                // SAFETY: caller permits V creation.
-                let (fv, fqv) = unsafe { (<[V; 2]>::splat(f), <[V; 2]>::splat(fq)) };
-                let mut i = 0;
-                while i < m {
-                    // SAFETY: `i + 32 <= m <= lo.len()` and `m + i + 32 <= L1_BLOCK`.
-                    unsafe {
-                        let w = <[V; 2]>::load(lp.add(i));
-                        mont_paired(w, fv, fqv, c2.q)
-                            .balance(c2.q, h2, neg_h2)
-                            .store(dp.add(m + i));
-                    }
-                    i += 32;
-                }
+                i += 16;
             }
         }
         s += 1;
@@ -1424,7 +1408,7 @@ unsafe fn forward_factored_chunks_v<V: V16>(
             let (g_eff, zeta) = if ((g + 1) << shift1) <= lo.len() {
                 (g, lo)
             } else {
-                fill_chunk_twiddles_v::<V>(&mut local, tw, g, p, &c, &c2);
+                fill_chunk_twiddles_v::<V>(&mut local, tw, g, p, &c);
                 (1, &local[..])
             };
             forward_chunk_v::<V, true>(
@@ -1766,7 +1750,7 @@ unsafe fn inverse_factored_chunks_v<V: V16>(
             let (g_eff, zeta) = if ((g + 1) << shift1) <= lo.len() {
                 (g, lo)
             } else {
-                fill_chunk_twiddles_v::<V>(&mut local, tw, inv_idx(g), p, &c, &c2);
+                fill_chunk_twiddles_v::<V>(&mut local, tw, inv_idx(g), p, &c);
                 (1, &local[..])
             };
             inverse_chunk_v::<V, true>(
@@ -1921,6 +1905,21 @@ mod z {
     pub(super) unsafe fn square(a: &mut [i32], p: Prime) {
         // SAFETY: this function requires AVX-512F, so Z values may be created.
         unsafe { super::square_v::<Z>(a, p) }
+    }
+
+    #[cfg(test)]
+    #[target_feature(enable = "avx512f")]
+    pub(super) unsafe fn fill_chunk_twiddles(
+        local: &mut [i32; super::L1_BLOCK],
+        tw: &Twiddles,
+        g: usize,
+        p: Prime,
+    ) {
+        // SAFETY: this function requires AVX-512F, so Z values may be created.
+        unsafe {
+            let c = super::Consts::<Z>::new(p);
+            super::fill_chunk_twiddles_v::<Z>(local, tw, g, p, &c);
+        }
     }
 
     #[derive(Clone, Copy)]
@@ -2378,6 +2377,43 @@ mod tests {
                     assert!(a == b, "square, n {n}");
                 }
             }
+        }
+    }
+
+    /// Verifies chunk twiddle materialization through `MAX_LOG = 23` (including `g >= 1024`,
+    /// where `m == 16` takes the factored path and `m <= 8` copies from `lo`).
+    #[test]
+    fn fill_chunk_twiddles_matches_get_at_max_log() {
+        let tables = Tables::new(crate::ntt::tables::MAX_LOG);
+        let max_g = (1usize << (crate::ntt::tables::MAX_LOG - L1_BLOCK.trailing_zeros())) - 1;
+        let check = |fill: unsafe fn(&mut [i32; L1_BLOCK], &Twiddles, usize, Prime)| {
+            for (p, tw) in PRIMES.into_iter().zip(&tables.tw) {
+                for g in [8, 512, 1024, max_g] {
+                    let mut local = [i32::MIN; L1_BLOCK];
+                    // SAFETY: `fill` is `Emu` or CPU-checked AVX-512F, and `g <= max_g`.
+                    unsafe { fill(&mut local, tw, g, p) };
+                    let mut s = 0u32;
+                    let mut m = 1usize;
+                    while m < L1_BLOCK {
+                        let base = g << s;
+                        for b in 0..m {
+                            assert_eq!(local[m + b], tw.get(base + b, p), "g {g}, m {m}, b {b}");
+                        }
+                        s += 1;
+                        m *= 2;
+                    }
+                }
+            }
+        };
+        check(|local, tw, g, p| {
+            // SAFETY: Emu has no CPU requirements.
+            let c = unsafe { Consts::<Emu>::new(p) };
+            // SAFETY: Emu has no CPU requirements.
+            unsafe { fill_chunk_twiddles_v::<Emu>(local, tw, g, p, &c) };
+        });
+        #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+        if crate::cpu::avx512f() {
+            check(z::fill_chunk_twiddles);
         }
     }
 

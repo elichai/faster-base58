@@ -66,34 +66,23 @@ fn fill_chunk_twiddles(local: &mut [i32; L1_BLOCK], tw: &Twiddles, g: usize, p: 
         if base + m <= lo.len() {
             dst.copy_from_slice(&lo[base..base + m]);
         } else {
+            // Guaranteed by the `tables.rs` compile-time assert: `(g + 1) * 8 <= FACTOR_LO_LEN`,
+            // so `base + m > lo.len()` implies power-of-two `m >= 16`.
+            debug_assert!(m >= 16 && m <= lo.len());
             let f = tw.get(base, p);
             let fq = p.wq(f);
-            if m < 4 {
-                for (d, &w) in dst.iter_mut().zip(&lo[..m]) {
-                    *d = p.balance(p.mont(w, f, fq));
-                }
-            } else {
-                let (fv, fqv) = (vdupq_n_s32(f), vdupq_n_s32(fq));
-                let sp = lo.as_ptr();
-                let dp = dst.as_mut_ptr();
-                if m == 4 {
-                    // SAFETY: `m == 4 <= lo.len()`, `dst.len() == 4`.
-                    unsafe {
-                        let w = vld1q_s32(sp);
-                        vst1q_s32(dp, balance(mont(w, fv, fqv, qv), qv, hv, neg_hv));
-                    }
-                } else {
-                    for i in (0..m).step_by(8) {
-                        // SAFETY: `m` is a power of two >= 8 and `m <= lo.len()`, so `i + 8 <= m`.
-                        unsafe {
-                            let w0 = vld1q_s32(sp.add(i));
-                            let w1 = vld1q_s32(sp.add(i + 4));
-                            let r0 = balance(mont(w0, fv, fqv, qv), qv, hv, neg_hv);
-                            let r1 = balance(mont(w1, fv, fqv, qv), qv, hv, neg_hv);
-                            vst1q_s32(dp.add(i), r0);
-                            vst1q_s32(dp.add(i + 4), r1);
-                        }
-                    }
+            let (fv, fqv) = (vdupq_n_s32(f), vdupq_n_s32(fq));
+            let sp = lo.as_ptr();
+            let dp = dst.as_mut_ptr();
+            for i in (0..m).step_by(8) {
+                // SAFETY: `m` is a power of two >= 16 and `m <= lo.len()`, so `i + 8 <= m`.
+                unsafe {
+                    let w0 = vld1q_s32(sp.add(i));
+                    let w1 = vld1q_s32(sp.add(i + 4));
+                    let r0 = balance(mont(w0, fv, fqv, qv), qv, hv, neg_hv);
+                    let r1 = balance(mont(w1, fv, fqv, qv), qv, hv, neg_hv);
+                    vst1q_s32(dp.add(i), r0);
+                    vst1q_s32(dp.add(i + 4), r1);
                 }
             }
         }
@@ -955,5 +944,31 @@ mod tests {
     #[test]
     fn matches_portable() {
         crate::ntt::tests::check_kernels_match_portable(&Kernels::neon());
+    }
+
+    /// Chunk twiddle materialization matches `Twiddles::get` through `MAX_LOG = 23`,
+    /// including `g >= 1024` where `m == 16` takes the factored path.
+    #[test]
+    fn fill_chunk_twiddles_matches_get_at_max_log() {
+        use crate::ntt::tables::{MAX_LOG, Tables};
+        let tables = Tables::new(MAX_LOG);
+        let max_g = (1usize << (MAX_LOG - L1_BLOCK.trailing_zeros())) - 1;
+        for (p, tw) in PRIMES.into_iter().zip(&tables.tw) {
+            for g in [8, 512, 1024, max_g] {
+                let mut local = [i32::MIN; L1_BLOCK];
+                // SAFETY: NEON is enabled for this build and `g <= max_g`.
+                unsafe { fill_chunk_twiddles(&mut local, tw, g, p) };
+                let mut s = 0u32;
+                let mut m = 1usize;
+                while m < L1_BLOCK {
+                    let base = g << s;
+                    for b in 0..m {
+                        assert_eq!(local[m + b], tw.get(base + b, p), "g {g}, m {m}, b {b}");
+                    }
+                    s += 1;
+                    m *= 2;
+                }
+            }
+        }
     }
 }
