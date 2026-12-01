@@ -571,6 +571,7 @@ the campaigns and leave the stored inputs out of `MINIMIZED`, in every build tha
 | --- | --- | --- | --- | --- |
 | [cache-cargo-sources.yml](.github/workflows/cache-cargo-sources.yml) | `warm` | Push to `main` | x86-64 and arm64 Linux | Fetches the sources of all three lockfiles and saves them in the Actions cache |
 | [miri-nextest-benchmark.yml](.github/workflows/miri-nextest-benchmark.yml) | `stock_miri` | Dispatch | x86-64 Linux | Times selected stock-Miri groups under `cargo miri test` and Nextest with two and four workers |
+| [release-plz.yml](.github/workflows/release-plz.yml) | `release-plz-release` | Push to `main`; dispatch on `main` | x86-64 Linux | Publishes crates whose `Cargo.toml` version is ahead of crates.io via crates.io Trusted Publishing (OIDC), pushes the release tag and creates the GitHub release |
 | [release-plz.yml](.github/workflows/release-plz.yml) | `release-plz-pr` | Push to `main`; dispatch | x86-64 Linux | Opens or updates the release pull request with `release-plz release-pr` and syncs the standalone `fuzz/Cargo.lock` and `tools/resource-profile/Cargo.lock` files |
 
 Other jobs restore the source cache with the
@@ -589,12 +590,14 @@ with `nextest run -j2` and `nextest run -j4` in place of `test`. The
 [development Miri guide](ci/miri/README.md#nextest-comparison) explains how to
 read the result.
 
-`release-plz-pr` writes to GitHub with the repository token; it has no local
-command. [release-plz.toml](release-plz.toml) enables semver checks. After
-`release-plz release-pr` updates the release branch, the workflow refreshes the
-standalone `fuzz/Cargo.lock` and `tools/resource-profile/Cargo.lock` entries for
-`faster-base58` so `--locked` CI jobs stay green. Pull requests that this token
-opens do not start CI; close and reopen them to run the checks.
+`release-plz-release` and `release-plz-pr` write to GitHub with the repository
+token (and `release-plz-release` authenticates to crates.io via OIDC Trusted
+Publishing with `id-token: write`); they have no local command.
+[release-plz.toml](release-plz.toml) enables semver checks. After
+`release-plz release-pr` updates the release branch, `release-plz-pr` refreshes
+the standalone `fuzz/Cargo.lock` and `tools/resource-profile/Cargo.lock` entries
+for `faster-base58` so `--locked` CI jobs stay green. Pull requests that this
+token opens do not start CI; close and reopen them to run the checks.
 
 ## Repository scripts
 
