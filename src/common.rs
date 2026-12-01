@@ -61,6 +61,7 @@ pub(crate) const UNROLL_PAIRED: bool = !cfg!(target_family = "wasm");
 // A slice-pattern loop: no bounds check, and LLVM keeps the digit count within the input
 // length, so a bounded input folds the decoder selection. `take_while().count()` with
 // `&input[zeros..]` kept the check and lost the bound (every backend stayed linked).
+#[inline(always)]
 pub(crate) fn split_zeros(input: &[u8]) -> (usize, &[u8]) {
     let mut digits = input;
     while let [b'1', rest @ ..] = digits {
@@ -75,6 +76,7 @@ pub(crate) fn split_zeros(input: &[u8]) -> (usize, &[u8]) {
 // two `vpmuludq` per chunk, 32 chunks per block) was not adopted. On Zen 5 (generic
 // flags, alignment pinned) decoding took 1.15-1.21x as long at 32 B, 0.91-0.93x at 256 B and
 // 0.97-0.99x at 1-64 KiB; the kernel was slower than this loop below 60 characters.
+#[inline(always)]
 pub(crate) fn chunks(digits: &[u8]) -> impl Iterator<Item = Option<u64>> {
     let valid = |(v, bad): (u64, u8)| (bad < 0x80).then_some(v);
     let (head, tail) = digits.as_rchunks::<CHUNK>();
@@ -157,7 +159,7 @@ pub(crate) fn invalid(input: &[u8], offset: usize) -> DecodeError {
 /// variable-length `copy_from_slice` compiles to a stack spill and a `memcpy` call. One
 /// overlapping 8-byte store ending at the length measured faster at 21-25 bytes but
 /// slower at 32-82 bytes (Zen 5, M5), so it is not used.
-#[inline]
+#[inline(always)]
 pub(crate) fn store_low_le(out: &mut [u8], value: u64) {
     let len = out.len();
     debug_assert!(len <= 8);
@@ -185,6 +187,7 @@ pub(crate) fn store_low_le(out: &mut [u8], value: u64) {
 /// 0.075 ns per byte, against 0.16 for [`DIGITS`] lookups and 1.8 for `matches!`, whose
 /// branches mispredict on random input.
 #[cfg(any(feature = "alloc", test, kani))]
+#[inline]
 pub(crate) fn all_valid(digits: &[u8]) -> bool {
     let valid = |c: u8| {
         (c.wrapping_sub(b'1') < 9)

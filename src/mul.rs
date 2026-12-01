@@ -170,6 +170,7 @@ fn sum(out: &mut [u64], x: &[u64], y: &[u64]) {
 }
 
 /// `a += b`, carrying through the rest of `a`. Returns the carry out of `a`.
+#[inline]
 pub fn add_assign(a: &mut [u64], b: &[u64]) -> bool {
     let (lo, hi) = a.split_at_mut(b.len());
     let mut carry = false;
@@ -199,6 +200,7 @@ pub fn fold_wrapped(out: &mut [u64], x: &[u64]) {
 }
 
 /// `a -= b`, borrowing through the rest of `a`. Returns the borrow out of `a`.
+#[inline]
 pub fn sub_assign(a: &mut [u64], b: &[u64]) -> bool {
     let (lo, hi) = a.split_at_mut(b.len());
     let mut borrow = false;
