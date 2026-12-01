@@ -36,14 +36,13 @@ the cargo-fuzz and Nextest pins.
 | Rust MSRV | 1.95 | `msrv` |
 | Rust nightly | `nightly-2026-11-29` ([ci/nightly](ci/nightly/rust-toolchain.toml)) | Miri, fuzzing, fuzz coverage, sanitizers |
 | Custom Miri Cargo | `cargo_toolchain` in [pins.json](ci/miri/pins.json) | `miri_custom` |
-| cargo-nextest | 0.9.150 | Test jobs, Nextest Miri comparison |
+| cargo-nextest | 0.9.150 | Test jobs, `big_endian`, `proptest_coverage`, stock Miri jobs, Nextest Miri comparison |
 | cargo-hack | 0.6.45 | Feature-powerset builds and Clippy |
 | cargo-llvm-cov | 0.9.1 | `proptest_coverage` |
 | cargo-fuzz | 0.13.2 | Fuzz jobs |
 | Kani (`kani-verifier`) | 0.68.0, with `z3` on `PATH` | `proofs`, `proofs_open` |
-| cross | Git revision `74e99b2223de06166f8cdcc1af7f1308ec52baf4` | `big_endian` |
 | wasmtime | 50.0.1 | `wasm_simd128` |
-| rustup-toolchain-install-master | 1.12.2 | `miri_custom` |
+| rustup-toolchain-install-master | 1.12.2 | `miri_custom`, `cache-cargo-sources` |
 | Clang/LLVM | 23 (`clang-23`, `libclang-rt-23-dev`) | Fuzzing and native sanitizers on Linux |
 | Python | 3.11 or later (the scripts use `tomllib`) | Scripts |
 | Node | Not pinned | Wasm checks |
@@ -86,7 +85,7 @@ refuse optimized mode.
 | `compact` | Changes only the x86-64 IFMA kernels. |
 | Native sanitizers | The memory lane needs x86-64 Linux; the driver refuses other targets. The thread lane also accepts `--target aarch64-apple-darwin`. |
 | 32-bit tests | i686 test binaries run on x86-64 Linux with 32-bit C libraries (`gcc-multilib`). |
-| Big-endian tests | Need Linux, a container engine for `cross`, and QEMU `binfmt_misc` with the `F` flag so that cold-cache tests can start child processes. |
+| Big-endian tests | Need Linux, `gcc-powerpc64-linux-gnu` (`powerpc64-unknown-linux-gnu` Rust target), and QEMU `binfmt_misc` with the `F` flag so that cold-cache tests can start child processes. |
 | Miri | Interprets the `--target` that it receives, so the host can differ from the target. |
 | Clang 23 action | Accepts only the Ubuntu releases `noble` and `resolute`. |
 | Kani and custom Miri drivers | Refuse to start with less than 2 GiB of free disk. `kani_guard.py` also needs `z3` on `PATH`. |
@@ -112,7 +111,7 @@ Codecov with an OIDC token. Jobs that upload records keep them as artifacts for
 | Job | Checks | Platforms | Trigger |
 | --- | --- | --- | --- |
 | `tests` | Unit, integration, property and documentation tests; public API without `__internals`; Base58Check; no-allocation lane; downstream API namespace; benchmark builds | x86-64 and arm64 Linux; debug and release; cache off and on | All |
-| `big_endian` | Unit, integration, property and documentation tests on PowerPC64 | x86-64 Linux, cross/QEMU; cache off and on | All |
+| `big_endian` | Unit, integration, property and documentation tests on PowerPC64 | x86-64 Linux, `powerpc64-linux-gnu-gcc` + QEMU/Nextest; cache off and on | All |
 | `compact` | Tests with `compact` | x86-64 Linux; cache off and on | All |
 | `portability` | Feature-powerset builds for Wasm, AArch64 Linux, Cortex-M and bare x86-64; library Clippy for Wasm and all-target Clippy for AArch64 Linux; Wasm ABI and counted-allocation contracts | x86-64 Linux | All |
 | `wasm_simd128` | Clippy, the library unit tests and the public radix boundaries with `+simd128`, run under wasmtime | x86-64 Linux, `wasm32-wasip1` target | All |
@@ -209,15 +208,19 @@ cargo test --locked --target wasm32-wasip1 --test radix_boundaries --features ca
 
 Unset `RUSTFLAGS` to run the same tests on scalar Wasm.
 
-`big_endian` installs the pinned cross revision and runs the suite in a QEMU
-container. On Ubuntu, first install `qemu-user-binfmt` and register `qemu-ppc64`
-with the `F` flag, as the workflow step "Enable BE child processes" does. To use
-the pinned image, also set `CROSS_TARGET_POWERPC64_UNKNOWN_LINUX_GNU_IMAGE` to the
-digest in the workflow. CI also runs the suite with `__internals,cache`.
+`big_endian` cross-compiles for `powerpc64-unknown-linux-gnu` with
+`gcc-powerpc64-linux-gnu` and runs unit, integration and property tests in
+parallel QEMU processes via `cargo-nextest`, followed by documentation tests.
+On Ubuntu, install `gcc-powerpc64-linux-gnu` and `qemu-user-binfmt`, add the
+`powerpc64-unknown-linux-gnu` target, and register `qemu-ppc64` with the `F`
+flag, as the workflow step "Enable BE child processes" does. CI also runs the
+suite with `__internals,cache`.
 
 ```sh
-cargo install --locked --git https://github.com/cross-rs/cross --rev 74e99b2223de06166f8cdcc1af7f1308ec52baf4 cross
-PROPTEST_CASES=128 CROSS_BUILD_ENV_PASSTHROUGH=PROPTEST_CASES cross test --locked --target powerpc64-unknown-linux-gnu --features __internals
+rustup target add powerpc64-unknown-linux-gnu
+export PROPTEST_CASES=128 CARGO_TARGET_POWERPC64_UNKNOWN_LINUX_GNU_LINKER=powerpc64-linux-gnu-gcc CARGO_TARGET_POWERPC64_UNKNOWN_LINUX_GNU_RUNNER=qemu-ppc64 CC_powerpc64_unknown_linux_gnu=powerpc64-linux-gnu-gcc QEMU_LD_PREFIX=/usr/powerpc64-linux-gnu
+cargo nextest run --locked --target powerpc64-unknown-linux-gnu --features __internals --lib --tests
+cargo test --locked --target powerpc64-unknown-linux-gnu --features __internals --doc
 ```
 
 ### Build, lint and tool jobs
@@ -322,29 +325,31 @@ together with the other checks that need no Rust build.
 
 ### Miri jobs
 
-The stock jobs need the pinned nightly with the `miri` component. CI requires an
-exact pass and ignore count for each command; the `grep` patterns in the workflow
-give the counts.
+The stock jobs need the pinned nightly with the `miri` component. CI runs them
+with `--profile miri-ci` (configured in [.config/nextest.toml](.config/nextest.toml))
+and verifies the exact executed pass count from the emitted JUnit XML via
+[`scripts/check_junit.py`](scripts/check_junit.py).
 
-`miri_supported` interprets x86-64 with AVX2:
+`miri_supported` interprets x86-64 with AVX2 using `cargo-nextest`:
 
 ```sh
 export RUSTFLAGS='-C target-cpu=x86-64 -C target-feature=+avx2'
 export MIRIFLAGS=-Zmiri-strict-provenance
 cargo +"$nightly" miri setup --target x86_64-unknown-linux-gnu
-cargo +"$nightly" miri test --target x86_64-unknown-linux-gnu --locked --features __internals --test miri
-cargo +"$nightly" miri test --target x86_64-unknown-linux-gnu --locked --test tiny_inputs
-cargo +"$nightly" miri test --target x86_64-unknown-linux-gnu --locked --lib miri_tests::
-cargo +"$nightly" miri test --target x86_64-unknown-linux-gnu --locked --lib -- matrix::x86::tests::kernels_match_portable matrix::x86::tests::parse_matches_portable --exact
-MIRIFLAGS='-Zmiri-strict-provenance -Zmiri-tree-borrows -Zmiri-seed=1' cargo +"$nightly" miri test --target x86_64-unknown-linux-gnu --locked --lib miri_tests::
+cargo +"$nightly" miri nextest run -j4 --profile miri-ci --target x86_64-unknown-linux-gnu --locked --features __internals --test miri
+cargo +"$nightly" miri nextest run -j4 --profile miri-ci --target x86_64-unknown-linux-gnu --locked --test tiny_inputs
+cargo +"$nightly" miri nextest run -j4 --profile miri-ci --target x86_64-unknown-linux-gnu --locked --lib miri_tests::
+cargo +"$nightly" miri nextest run -j4 --profile miri-ci --target x86_64-unknown-linux-gnu --locked --lib -E 'test(=matrix::x86::tests::kernels_match_portable) | test(=matrix::x86::tests::parse_matches_portable)'
+MIRIFLAGS='-Zmiri-strict-provenance -Zmiri-tree-borrows -Zmiri-seed=1' cargo +"$nightly" miri nextest run -j4 --profile miri-ci --target x86_64-unknown-linux-gnu --locked --lib miri_tests::
 ```
 
 `miri_x86_avx512` runs the x86 AVX-512/IFMA/VBMI selection in
 [coverage.json](ci/miri/coverage.json) on stock nightly Miri (`--toolchain`),
-with both cache policies, both alias models and separate `compact` kernel rows:
+with both cache policies, both alias models, `--jobs 4` and separate `compact`
+rows (`--suite compact --compact`, covering the `mul_ifma`-relevant tests):
 
 ```sh
-python3 scripts/run_custom_miri.py --toolchain "$nightly" --source . --output NEW_RUN_DIR --arch x86 --alias-model tree --seed 1 --suite all
+python3 scripts/run_custom_miri.py --toolchain "$nightly" --source . --output NEW_RUN_DIR --arch x86 --alias-model tree --seed 1 --suite all --jobs 4
 ```
 
 `miri_arm_panel` interprets generic AArch64. CI also installs `gcc-aarch64-linux-gnu`.
@@ -353,13 +358,14 @@ python3 scripts/run_custom_miri.py --toolchain "$nightly" --source . --output NE
 export RUSTFLAGS='-C target-cpu=generic'
 export MIRIFLAGS=-Zmiri-strict-provenance
 cargo +"$nightly" miri setup --target aarch64-unknown-linux-gnu
-cargo +"$nightly" miri test --target aarch64-unknown-linux-gnu --locked --lib matrix::neon::tests::panel_matches_portable -- --exact
-cargo +"$nightly" miri test --target aarch64-unknown-linux-gnu --locked --features __internals,malachite-nz/32_bit_limbs --test miri forced_encoder_leaves -- --exact
+cargo +"$nightly" miri nextest run -j4 --profile miri-ci --target aarch64-unknown-linux-gnu --locked --lib -E 'test(=matrix::neon::tests::panel_matches_portable)'
+cargo +"$nightly" miri nextest run -j4 --profile miri-ci --target aarch64-unknown-linux-gnu --locked --features __internals,malachite-nz/32_bit_limbs --test miri -E 'test(/^forced_encoder_/)'
 ```
 
 `miri_custom` builds the [development interpreter](ci/miri/README.md) and runs
 the AArch64 NEON selection in [coverage.json](ci/miri/coverage.json). The workflow
-installs `rustup-toolchain-install-master` 1.12.2 and the pinned compiler into an
+restores `rustup-toolchain-install-master` 1.12.2 from the `main`-warmed cache
+(building it on a cache miss) and installs the pinned compiler into an
 isolated Rustup home, then runs the two scripts below. `MIRI_CHECKOUT` is a clean
 checkout of the pinned Miri commit. `COMPILER_SYSROOT` is the sysroot of the
 pinned compiler (`rustc --print sysroot`).
@@ -368,7 +374,7 @@ directories must not exist.
 
 ```sh
 python3 scripts/build_custom_miri.py --source MIRI_CHECKOUT --compiler COMPILER_SYSROOT --cargo "$(rustup which --toolchain "$(jq -r .cargo_toolchain ci/miri/pins.json)" cargo)" --output NEW_BUILD_DIR
-python3 scripts/run_custom_miri.py --build-record NEW_BUILD_DIR/build.json --source . --output NEW_RUN_DIR --arch arm --alias-model tree --seed 1 --suite all
+python3 scripts/run_custom_miri.py --build-record NEW_BUILD_DIR/build.json --source . --output NEW_RUN_DIR --arch arm --alias-model tree --seed 1 --suite all --jobs 4
 ```
 
 The CI matrix uses `--arch arm`, with and without `--cache`. Each row then runs
@@ -408,22 +414,25 @@ target/full-width-tests
 ```
 
 `proptest_coverage` exports LCOV for all library unit tests and integration
-suites, with `__internals` and `check`. This includes direct SIMD kernel tests,
-builder and error contracts, and the separate cold-cache/preflight binaries.
-CI adds `RUSTFLAGS=-C target-cpu=generic` or `native`, and `cache` in three of
-the five rows. The native x86 row also enables `compact`. Each row exports a
-second report for the public no-allocation suites with only `check` enabled.
+suites, with `__internals` and `check`, running each test in its own process via
+`cargo llvm-cov nextest` (with `CARGO_PROFILE_DEV_DEBUG=0`, since LLVM source
+coverage uses embedded coverage maps rather than DWARF debuginfo). This includes
+direct SIMD kernel tests, builder and error contracts, and the separate
+cold-cache/preflight binaries. CI adds `RUSTFLAGS=-C target-cpu=generic` or
+`native`, and `cache` in three of the five rows. The native x86 row also enables
+`compact`. Each unique `(arch, cpu)` row exports a second report for the public
+no-allocation suites with only `check` enabled.
 
 ```sh
-export PROPTEST_CASES=512
-cargo llvm-cov --locked --features __internals,check --lib --tests --lcov --output-path proptests.lcov --ignore-filename-regex '/(registry|rustc|rustlib)/|/fuzz/|/tests/|/ntt/internals/diagnostics\.rs$'
-cargo llvm-cov --locked --no-default-features --features check --test no_alloc --test tiny_inputs --test public_properties --test bitcoin_core --lcov --output-path no-alloc.lcov --ignore-filename-regex '/(registry|rustc|rustlib)/|/fuzz/|/tests/'
+export PROPTEST_CASES=512 CARGO_PROFILE_DEV_DEBUG=0
+cargo llvm-cov nextest --locked --features __internals,check --lib --tests --lcov --output-path proptests.lcov --ignore-filename-regex '/(registry|rustc|rustlib)/|/fuzz/|/tests/|/ntt/internals/diagnostics\.rs$'
+cargo llvm-cov nextest --locked --no-default-features --features check --test no_alloc --test tiny_inputs --test public_properties --test bitcoin_core --lcov --output-path no-alloc.lcov --ignore-filename-regex '/(registry|rustc|rustlib)/|/fuzz/|/tests/'
 ```
 
 Keep both reports outside the coverage target directory: the second command
-cleans the first command's build artifacts. Both LCOV files are uploaded together
-with the `tests` flag. The fuzz reports use the `fuzz` flag.
-[codecov.yml](codecov.yml) waits for five `tests` uploads and eighteen `fuzz` uploads.
+cleans the first command's build artifacts. Each row uploads its report(s)
+together with the `tests` flag. The fuzz reports use the `fuzz` flag.
+[codecov.yml](codecov.yml) waits for five `tests` uploads and twelve `fuzz` uploads.
 
 Runtime feature detection still selects instructions supported by the host;
 `target-cpu=generic` does not force a scalar or SSE4.1 fallback. Direct kernel
@@ -489,7 +498,7 @@ runs cancel a run in progress. Dispatch inputs: `run_nightly` (boolean),
 | --- | --- | --- | --- |
 | `isa_smoke` | Replays 24 fixed encode/decode/Base58Check inputs with ASan and debug assertions under AVX2 and SSE4.1 ceilings, cache off/on; checks the selected ceiling; no mutations or coverage uploads | One x86-64 Linux job, generic CPU | All |
 | `corpus_snapshot` | Validates the head of `fuzz-corpus` and pins its revision | x86-64 Linux | All |
-| `fuzz_coverage` | Replays seeds and the pinned corpus with ASan, without mutation, and exports source coverage; one job per row and target; uploads to Codecov on pushes and same-repository pull requests | x86-64 Linux, generic CPU, cache off and on; arm64 Linux, generic CPU, cache on; each of the six targets | All |
+| `fuzz_coverage` | Replays seeds and the pinned corpus with ASan, without mutation, and exports source coverage; three solo encode lanes and one shared decode/check lane per row; uploads to Codecov on pushes and same-repository pull requests | x86-64 Linux, generic CPU, cache off and on; arm64 Linux, generic CPU, cache on; all six targets across four lanes | All |
 | `nightly` | Mutation campaigns seeded by the run ID, with debug assertions and overflow checks, and value profile in the cache rows; writes provenance and uploads the campaign | x86-64 and arm64 Linux, generic CPU, cache off and on | Schedule; dispatch with `run_nightly` |
 | `minimize` | Keeps the seeds and the pinned corpus, and merges in the campaign inputs that add coverage beyond them in its build | Same as `nightly` | Schedule; dispatch with `run_nightly` |
 | `candidate_smoke` | Replays the seeds and the union of the four merged sets with ASan | Same rows as `fuzz_coverage` | Schedule; dispatch with `run_nightly` |
@@ -569,7 +578,7 @@ the campaigns and leave the stored inputs out of `MINIMIZED`, in every build tha
 
 | Workflow | Job | Trigger | Platforms | What it does |
 | --- | --- | --- | --- | --- |
-| [cache-cargo-sources.yml](.github/workflows/cache-cargo-sources.yml) | `warm` | Push to `main` | x86-64 and arm64 Linux | Fetches the sources of all three lockfiles and saves them in the Actions cache |
+| [cache-cargo-sources.yml](.github/workflows/cache-cargo-sources.yml) | `warm` | Push to `main` | x86-64 and arm64 Linux | Fetches the sources of all three lockfiles and builds `rustup-toolchain-install-master` (x86-64) into the Actions cache |
 | [miri-nextest-benchmark.yml](.github/workflows/miri-nextest-benchmark.yml) | `stock_miri` | Dispatch | x86-64 Linux | Times selected stock-Miri groups under `cargo miri test` and Nextest with two and four workers |
 | [release-plz.yml](.github/workflows/release-plz.yml) | `release-plz-release` | Push to `main`; dispatch on `main` | x86-64 Linux | Publishes crates whose `Cargo.toml` version is ahead of crates.io via crates.io Trusted Publishing (OIDC), pushes the release tag and creates the GitHub release |
 | [release-plz.yml](.github/workflows/release-plz.yml) | `release-plz-pr` | Push to `main`; dispatch | x86-64 Linux | Opens or updates the release pull request with `release-plz release-pr` and syncs the standalone `fuzz/Cargo.lock` and `tools/resource-profile/Cargo.lock` files |
@@ -604,6 +613,7 @@ token opens do not start CI; close and reopen them to run the checks.
 | Script | Purpose | Modes | CI job |
 | --- | --- | --- | --- |
 | [`scripts/check_ci_tests.py`](scripts/check_ci_tests.py) | Fails when a public integration test is missing from one of the four explicit test lists in `verification.yml` | `--self-test` | `lint`, `measurement_tools` |
+| [`scripts/check_junit.py`](scripts/check_junit.py) | Verifies exact executed pass counts and zero failures/errors/skips in a `cargo-nextest` JUnit XML report | `--expected N`, `--consume`, `--self-test` | `lint`, `miri_supported`, `miri_arm_panel` |
 | [`scripts/check_package.py`](scripts/check_package.py) | Checks the packaged `.crate`: allowed paths, required files, 2 MiB budget, license and feature metadata | `--self-test`; package directory (default `target/package`) | `lint` |
 | [`scripts/check_public_api.py`](scripts/check_public_api.py) | Compiles downstream fixtures against seven feature profiles: normal API, `internals` namespace, removed paths, owned and checked methods | `--self-test` (needs `--output`, compiles nothing) | `tests`, `measurement_tools` (self-test) |
 | [`scripts/check_simd_inlining.py`](scripts/check_simd_inlining.py) | Fails when the out-of-line crate functions of a library differ from [check_simd_inlining.txt](scripts/check_simd_inlining.txt); reads symbols only | `--build DIR`; `CONFIG=LIBRARY`; `--list LIBRARY`; `--compare OLD NEW`; `--self-test`; `--nm` | `simd_inlining`, `measurement_tools` (self-test) |
@@ -615,7 +625,7 @@ token opens do not start CI; close and reopen them to run the checks.
 | [`scripts/resource_report.py`](scripts/resource_report.py) | Builds/runs internal resource workers and counts public-consumer heap | `build`, `run`, `public-heap`, `fingerprint`, `self-test` | `portability`, `measurement_tools` |
 | [`scripts/run_native_sanitizer.py`](scripts/run_native_sanitizer.py) | MemorySanitizer and ThreadSanitizer driver | `--self-test` | `native_sanitizers` |
 | [`scripts/build_custom_miri.py`](scripts/build_custom_miri.py) | Builds the development Miri from the pinned source and patch | `--prepare-only` | `miri_custom` |
-| [`scripts/run_custom_miri.py`](scripts/run_custom_miri.py) | Runs the exact Miri selection on stock (`--toolchain`) or development (`--build-record`) Miri, one process per test | `--plan-only` | `miri_x86_avx512`, `miri_custom` |
+| [`scripts/run_custom_miri.py`](scripts/run_custom_miri.py) | Runs the exact Miri selection on stock (`--toolchain`) or development (`--build-record`) Miri, one process per test with optional parallel workers (`--jobs`) | `--plan-only`, `--jobs N`, `--suite compact` | `miri_x86_avx512`, `miri_custom` |
 | [`scripts/miri-extended.sh`](scripts/miri-extended.sh) | Runs each declared SIMD probe under stock Miri | `arm`, `x86` | `miri_unsupported_simd` (`arm`) |
 | [`scripts/kani_guard.py`](scripts/kani_guard.py) | Runs a command with a Z3 shim that stops Z3 when its verifier exits; keeps records in a new temporary directory | `-- COMMAND` | `proofs`, `proofs_open` |
 | [`scripts/kani-production.sh`](scripts/kani-production.sh) | Required tiny-path and alphabet harnesses | Extra `cargo kani` arguments | `proofs` |
@@ -654,6 +664,7 @@ directory.
 ```sh
 python3 -B scripts/check_ci_tests.py
 python3 -B scripts/check_ci_tests.py --self-test
+python3 -B scripts/check_junit.py --self-test
 python3 -B scripts/check_package.py --self-test
 python3 -B scripts/check_public_api.py --self-test --output NEW_DIR
 python3 -B scripts/check_simd_inlining.py --self-test

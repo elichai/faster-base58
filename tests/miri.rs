@@ -73,28 +73,45 @@ fn all_backends_malformed() {
     }
 }
 
-#[test]
-fn forced_encoder_leaves() {
-    use faster_base58::internals::{Leaves, encode_karatsuba_with};
+fn check_forced_encoder_leaf(leaves: faster_base58::internals::Leaves, len: usize) {
+    use faster_base58::internals::encode_karatsuba_with;
     use support::malachite::encode_malachite_with;
-    for leaves in [Leaves::Horner, Leaves::Matrix] {
-        let encode = |input: &[u8], out: &mut [u8]| encode_karatsuba_with(input, out, 0, 1, leaves);
-        for len in [64, 129] {
-            let data: Vec<u8> = (0..len).map(|i| (i * 73 + 19) as u8).collect();
-            let want = bs58::encode(&data).into_vec();
-            let mut out = vec![0xA5; want.len() + 1];
-            assert_eq!(encode(&data, &mut out), Ok(want.len()));
-            assert_eq!(&out[..want.len()], want);
-            assert_eq!(out[want.len()], 0xA5);
-            out.fill(0xA5);
-            assert_eq!(
-                encode_malachite_with(&data, &mut out, 0, 1, leaves),
-                Ok(want.len())
-            );
-            assert_eq!(&out[..want.len()], want);
-            assert_eq!(out[want.len()], 0xA5);
-        }
-    }
+    let data: Vec<u8> = (0..len).map(|i| (i * 73 + 19) as u8).collect();
+    let want = bs58::encode(&data).into_vec();
+    let mut out = vec![0xA5; want.len() + 1];
+    assert_eq!(
+        encode_karatsuba_with(&data, &mut out, 0, 1, leaves),
+        Ok(want.len())
+    );
+    assert_eq!(&out[..want.len()], want);
+    assert_eq!(out[want.len()], 0xA5);
+    out.fill(0xA5);
+    assert_eq!(
+        encode_malachite_with(&data, &mut out, 0, 1, leaves),
+        Ok(want.len())
+    );
+    assert_eq!(&out[..want.len()], want);
+    assert_eq!(out[want.len()], 0xA5);
+}
+
+#[test]
+fn forced_encoder_horner_64() {
+    check_forced_encoder_leaf(faster_base58::internals::Leaves::Horner, 64);
+}
+
+#[test]
+fn forced_encoder_horner_129() {
+    check_forced_encoder_leaf(faster_base58::internals::Leaves::Horner, 129);
+}
+
+#[test]
+fn forced_encoder_matrix_64() {
+    check_forced_encoder_leaf(faster_base58::internals::Leaves::Matrix, 64);
+}
+
+#[test]
+fn forced_encoder_matrix_129() {
+    check_forced_encoder_leaf(faster_base58::internals::Leaves::Matrix, 129);
 }
 
 #[cfg(all(target_arch = "x86_64", target_feature = "avx512ifma"))]

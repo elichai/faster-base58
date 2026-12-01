@@ -233,22 +233,35 @@ fn malachite_encode(data: &[u8]) -> Vec<u8> {
         .collect()
 }
 
-/// The subquadratic encoders at 1 MiB, where even `encode_batched` is slow. Inner runs of
-/// zero and 0xFF bytes give zero subtrees and long carries.
+fn check_huge_input(data: &[u8]) {
+    let want = malachite_encode(data);
+    for &(name, f) in &ENCODERS[1..] {
+        assert!(encode_vec(f, data) == want, "{name}, {} bytes", data.len());
+    }
+}
+
+/// The subquadratic encoders at 1 MiB (random bytes), where even `encode_batched` is slow.
 #[test]
-fn huge_inputs_match_malachite() {
+fn huge_random_matches_malachite() {
     let mut rng = Xoshiro256PlusPlus::seed_from_u64(23);
-    let len = 1 << 20;
-    let random = random_bytes(&mut rng, len);
-    let mut runs = random.clone();
+    check_huge_input(&random_bytes(&mut rng, 1 << 20));
+}
+
+/// The subquadratic encoders at 1 MiB of all `0xFF` bytes (maximum carry propagation).
+#[test]
+fn huge_max_bytes_matches_malachite() {
+    check_huge_input(&vec![0xFF; 1 << 20]);
+}
+
+/// The subquadratic encoders at 1 MiB with inner runs of zero and `0xFF` bytes (zero
+/// subtrees and long carries).
+#[test]
+fn huge_runs_matches_malachite() {
+    let mut rng = Xoshiro256PlusPlus::seed_from_u64(23);
+    let mut runs = random_bytes(&mut rng, 1 << 20);
     runs[100_000..400_000].fill(0);
     runs[600_000..900_000].fill(0xFF);
-    for data in [random, vec![0xFF; len], runs] {
-        let want = malachite_encode(&data);
-        for &(name, f) in &ENCODERS[1..] {
-            assert!(encode_vec(f, &data) == want, "{name}, {} bytes", data.len());
-        }
-    }
+    check_huge_input(&runs);
 }
 
 /// `min_digits` against the digit counts of the smallest and largest values of each bit

@@ -44,8 +44,10 @@ flags and artifact hashes. Free-space and deadline guards fail the build rather
 than report a pass.
 
 `coverage.json` names exact probes and actual kernel tests for both the stock
-x86 AVX-512 job (`--toolchain`) and the AArch64 development job (`--build-record`).
-The runner uses strict provenance with an explicit alias model and seed. It
+x86 AVX-512 job (`--toolchain`, including the narrower `--suite compact`
+selection for `mul_ifma`) and the AArch64 development job (`--build-record`).
+The runner uses strict provenance with an explicit alias model and seed, and
+supports parallel per-test workers (`--jobs N`) after pre-building targets. It
 rejects a zero-test or skipped-test result. The stock diagnostic remains
 separate: the six AArch64 NEON probes still report unsupported operations.
 

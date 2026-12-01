@@ -36,3 +36,17 @@ jobs:
       - run: cargo fetch --locked
       - run: cargo fetch --locked --manifest-path fuzz/Cargo.toml
       - run: cargo fetch --locked --manifest-path tools/resource-profile/Cargo.toml
+      - name: Cache custom Miri compiler installer
+        if: runner.arch == 'X64'
+        id: miri-installer-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/faster-base58/custom-miri-installer
+          key: custom-miri-installer-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ci/miri/pins.json') }}
+      - name: Build custom Miri compiler installer on cache miss
+        if: runner.arch == 'X64' && steps.miri-installer-cache.outputs.cache-hit != 'true'
+        run: |
+          toolchain=$(jq -r .cargo_toolchain ci/miri/pins.json)
+          version=$(jq -r .installer_version ci/miri/pins.json)
+          rustup toolchain install "$toolchain" --profile minimal
+          cargo +"$toolchain" install --locked rustup-toolchain-install-master --version "$version" --root "$HOME/.cache/faster-base58/custom-miri-installer"
