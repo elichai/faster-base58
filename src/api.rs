@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 #[cfg(feature = "alloc")]
 use crate::{BufferTooSmall, common::DecodeError};
 
-#[inline]
+#[inline(always)]
 #[cfg(feature = "alloc")]
 pub(crate) fn encode(input: &[u8], output: &mut [u8]) -> Result<usize, BufferTooSmall> {
     match input.len() {

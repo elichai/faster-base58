@@ -54,6 +54,7 @@ pub(crate) fn decode_parts(
     Ok(zeros + n)
 }
 
+#[inline(always)]
 pub(crate) fn decode_short(input: &[u8], output: &mut [u8]) -> Result<usize, DecodeError> {
     let Some(&first) = input.first() else {
         return Ok(0);
@@ -208,6 +209,7 @@ impl Value<'_> {
     }
 
     /// `top = top * BASE + carry`, pushing the low limb if it overflows.
+    #[inline(always)]
     fn mul_add_top(&mut self, carry: u64) -> Result<(), BufferTooSmall> {
         let (lo, hi) = self.top.carrying_mul(BASE, carry);
         self.top = lo;
@@ -218,6 +220,7 @@ impl Value<'_> {
         Ok(())
     }
 
+    #[inline(always)]
     fn push(&mut self, limb: u64) -> Result<(), BufferTooSmall> {
         *self.limbs.get_mut(self.len).ok_or(BufferTooSmall)? = limb.to_le_bytes();
         self.len += 1;

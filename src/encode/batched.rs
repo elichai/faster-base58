@@ -17,6 +17,7 @@ const RECIP: u64 = ((1u128 << 120) / BASE as u128) as u64;
 ///
 /// # Errors
 /// Returns [`BufferTooSmall`] if `output` cannot hold the encoded string.
+#[inline]
 pub fn encode_batched(input: &[u8], output: &mut [u8]) -> Result<usize, BufferTooSmall> {
     match input {
         [] => return Ok(0),

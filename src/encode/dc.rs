@@ -953,6 +953,7 @@ fn shr(dst: &mut [u64], src: &[u64], bits: u32) {
 }
 
 /// `a >= b` for `a.len() >= b.len()`.
+#[inline(always)]
 fn ge(a: &[u64], b: &[u64]) -> bool {
     let (lo, hi) = a.split_at(b.len());
     hi.iter().any(|&v| v != 0) || lo.iter().rev().cmp(b.iter().rev()) != Ordering::Less

@@ -174,7 +174,6 @@ faster_base58::encode::matrix::x86::encode_64_vbmi
 faster_base58::encode::matrix::x86::columns_64
 faster_base58::encode::stack::poly_schoolbook_avx2
 faster_base58::encode::stack::poly_schoolbook_avx512
-faster_base58::mul::fold_wrapped
 # Karatsuba decoding, which NEON builds do not reach.
 faster_base58::common::values
 faster_base58::dc::dc::<faster_base58::dc::horner::HornerLeaf, faster_base58::dc::Karatsuba>
@@ -195,6 +194,7 @@ faster_base58::mul_ifma::avx512::kernel_tf::<12>
 faster_base58::dc::dc::<faster_base58::dc::horner::HornerLeaf, faster_base58::ntt::Ntt>
 faster_base58::dc::decode_value::<faster_base58::dc::horner::HornerLeaf, faster_base58::ntt::Ntt>
 faster_base58::dc::mul_add_chunks
+faster_base58::mul::fold_wrapped
 # AVX2 Matrix encoder/decoder conversion, parser and panels.
 faster_base58::encode::matrix::x86::convert_avx2
 faster_base58::matrix::x86::avx2

@@ -755,6 +755,7 @@ fn dc<L: DecodeLeaf>(
 }
 
 /// Length of `limbs` without its high zero limbs.
+#[inline(always)]
 pub(crate) fn trimmed_len(limbs: &[u64]) -> usize {
     limbs.iter().rposition(|&l| l != 0).map_or(0, |i| i + 1)
 }

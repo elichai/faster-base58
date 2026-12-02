@@ -27,6 +27,7 @@ use crate::common::BASE;
 const LOG58_2: u128 = 3148993499475808360;
 
 /// An upper bound on the encoded length of `len` bytes, saturating at `usize::MAX`.
+#[inline(always)]
 #[must_use]
 pub const fn max_encoded_len(len: usize) -> usize {
     // Leading zero bytes take one character each, fewer than any other byte, so `len`
@@ -43,6 +44,7 @@ pub const fn max_encoded_len(len: usize) -> usize {
 /// A lower bound on the digits of a value of `bits` significant bits, at most two below
 /// the actual count: the value is at least 2^(bits - 1), and below 2^bits, whose digit
 /// count is at most one more.
+#[inline(always)]
 pub(crate) fn min_digits(bits: u64) -> usize {
     debug_assert!(bits > 0);
     // `LOG58_2` rounds down, which loses at most one digit while `bits < 2^64`.
@@ -50,11 +52,13 @@ pub(crate) fn min_digits(bits: u64) -> usize {
 }
 
 /// Significant bits of the big-endian `x`, whose first byte is not zero.
+#[inline(always)]
 pub(crate) fn bits(x: &[u8]) -> u64 {
     8 * x.len() as u64 - x[0].leading_zeros() as u64
 }
 
 /// Splits off the leading zero bytes, each of which encodes to a '1'.
+#[inline(always)]
 pub(crate) fn split_zeros(input: &[u8]) -> (usize, &[u8]) {
     let mut digits = input;
     while let [0, rest @ ..] = digits {

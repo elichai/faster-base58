@@ -17,7 +17,7 @@ use crate::common::{DecodeError, split_zeros};
 ///
 /// # Errors
 /// Returns [`BufferTooSmall`] if `output` cannot hold the encoded string.
-#[inline]
+#[inline(always)]
 pub fn encode(input: &[u8], output: &mut [u8]) -> Result<usize, BufferTooSmall> {
     match input.len() {
         32 => crate::encode::matrix::fixed::encode_32(input.try_into().unwrap(), output),
@@ -37,7 +37,7 @@ pub fn encode(input: &[u8], output: &mut [u8]) -> Result<usize, BufferTooSmall> 
 /// # Errors
 /// Returns [`DecodeError::InvalidCharacter`] for a byte outside the alphabet, or
 /// [`DecodeError::BufferTooSmall`] if `output` cannot hold the decoded bytes.
-#[inline]
+#[inline(always)]
 pub(crate) fn decode(input: &[u8], output: &mut [u8]) -> Result<usize, DecodeError> {
     if input.len() <= 2 {
         crate::batched::decode_short(input, output)
