@@ -95,20 +95,20 @@ def base58_value(text):
 
 
 def main():
-    for target in ["encode_all", "decode_all", "encode_small", "decode_small", "encode_full_width", "encode_radix_full_width", "check_all", "decode_full_width"]:
+    for target in ["encode_all", "decode_all", "encode_small", "decode_small", "encode_full_width", "check_all", "mul_all", "decode_full_width"]:
         (ROOT / target).mkdir(parents=True, exist_ok=True)
-    write_seed("encode_full_width", "dense", b"\x00\xa5")
-    write_seed("encode_full_width", "leading-zeros", b"\x80\x01\x02")
-    # Cover all 8 eligible full-width encoders (bits 0..3) and all 6 decoders (bits 3..6).
-    for index in range(1, 8):
-        control = ((index % 6) << 3) | index
-        write_seed("encode_full_width", f"mode-{index}", bytes([control, 1, 2]))
+    # Cover all 7 O(n log n) encoders at 256 KiB and 1 MiB, plus carry/sparse/leading-zero/nonperiodic.
+    for label, raw in [("dense", b"\x00\xa5"), ("carry", b"\x03\xff"), ("sparse", b"\x03\x00"),
+                       ("nonperiodic-owned", b"\xc0\x01\x02"),
+                       ("leading-zeros", b"\x23\xa5"), ("leading-zeros-owned", b"\xa3\xa5")]:
+        write_seed("encode_full_width", label, raw)
+    for control in [*range(1, 7), *range(0x80, 0x87)]:
+        write_seed("encode_full_width", f"mode-{control}", bytes([control, 1, 2]))
     # These decode to exactly 32/64 bytes and select the matching into_array arm.
     write_seed("decode_all", "array-exact-32", b"1" * 29 + b"3111")
     write_seed("decode_all", "array-exact-64", b"1" * 61 + b"2111")
-    for target in ["encode_full_width", "encode_radix_full_width", "decode_full_width"]:
+    for target in ["encode_full_width", "decode_full_width"]:
         write_seed(target, "nonperiodic", b"\x40\x01\x02")
-    write_seed("encode_radix_full_width", "nonperiodic-owned", b"\xc0\x01\x02")
     # Cover all 5 O(n log n) decoders at 128 KiB and 2 MiB, plus leading-zero/nonperiodic modes.
     for control in [*range(5), 0x20, *range(0x80, 0x85), 0xE0]:
         write_seed("decode_full_width", f"mode-{control}", bytes([control, 1, 2]))
@@ -116,14 +116,21 @@ def main():
         for label, raw in [("zeros", bytes(length)),
                            ("pattern", bytes((i * 73 + 1) % 256 for i in range(length)))]:
             write_seed("check_all", f"{label}-{length}", raw)
+    for label, raw in [
+        ("empty", b""),
+        ("small", b"\x00\x80" + b"\xff" * 16),
+        ("square-max", b"\x15\x80" + b"\xff" * 256),
+        ("karatsuba", b"\x04\x80" + bytes((i * 73 + 1) % 256 for i in range(512))),
+        ("unbalanced", b"\x01\x20" + b"\xff" * 1024),
+        ("split", b"\x0d\x80" + b"\xff" * 512),
+        ("portable-wrapped", b"\x27\x80" + b"\xff" * 512),
+        ("ifma-band", b"\x05\x80" + bytes((i * 37 + 5) % 256 for i in range(2048))),
+        ("ntt-large", b"\x65\x80" + bytes((i * 53 + 3) % 256 for i in range(8192))),
+    ]:
+        write_seed("mul_all", label, raw)
     for k in range(2, 7):
         for segment in range(1, k):
             write_seed("encode_all", f"split-fallback-k{k}-s{segment}", split_fallback_seed(k, segment))
-    for label, raw in [("dense", b"\x00\xa5"), ("carry", b"\x00\xff"), ("sparse", b"\x00\x00"),
-                       ("native", b"\x01\xa5"), ("portable", b"\x02\xa5"),
-                       ("native-owned", b"\x81\xa5"), ("portable-owned", b"\x82\xa5"),
-                       ("leading-zeros", b"\x21\xa5"), ("leading-zeros-owned", b"\xa1\xa5")]:
-        write_seed("encode_radix_full_width", label, raw)
     for length in RADIX_LENGTHS:
         for label, data in [
             ("power", b"\x01" + bytes(length - 1)),
@@ -178,7 +185,7 @@ def main():
         + len(UNICODE_LENGTHS) * len(INVALID_UNICODE) * 2
         + sum(n <= SMALL_MAX_BYTES for n in UNICODE_LENGTHS) * len(INVALID_UNICODE) * 2
         + 2 * (len(RADIX_LENGTHS) + sum(n <= SMALL_MAX_BYTES for n in RADIX_LENGTHS))
-        + 64 + len(SPLIT_FALLBACKS)
+        + 72 + len(SPLIT_FALLBACKS)
     )
     print(f"Prepared {count} deterministic seeds in {ROOT}")
 

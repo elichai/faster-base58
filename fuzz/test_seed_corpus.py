@@ -31,25 +31,22 @@ class SeedCorpusTests(unittest.TestCase):
             medium = (root / "check_all" / "pattern-1536").read_bytes()
             self.assertEqual(len(medium), 1536)
             self.assertNotEqual(medium[0], 0)
-            for target in ["encode_full_width", "encode_radix_full_width", "decode_full_width"]:
+            for target in ["encode_full_width", "decode_full_width"]:
                 raw = (root / target / "nonperiodic").read_bytes()
                 self.assertGreater(len(raw), 1)
                 self.assertTrue(raw[0] & 0x40)
+            encode = [path.read_bytes() for path in (root / "encode_full_width").iterdir()]
+            for control in [*range(1, 7), *range(0x80, 0x87)]:
+                self.assertIn(bytes([control, 1, 2]), encode)
+            owned = (root / "encode_full_width" / "nonperiodic-owned").read_bytes()
+            self.assertEqual(owned[0] & 0xC0, 0xC0)
             decode = [path.read_bytes() for path in (root / "decode_full_width").iterdir()]
             self.assertTrue(any(raw and raw[0] & 0x80 for raw in decode))
             self.assertTrue(any(raw and not raw[0] & 0x80 for raw in decode))
             for control in [*range(5), 0x20, *range(0x80, 0x85), 0xE0]:
                 self.assertIn(bytes([control, 1, 2]), decode)
-            owned = (root / "encode_radix_full_width" / "nonperiodic-owned").read_bytes()
-            self.assertEqual(owned[0] & 0xC0, 0xC0)
-            self.assertEqual(
-                (root / "encode_radix_full_width" / "native-owned").read_bytes()[0] & 0x9F,
-                0x81,
-            )
-            self.assertEqual(
-                (root / "encode_radix_full_width" / "portable-owned").read_bytes()[0] & 0x9F,
-                0x82,
-            )
+            mul_seeds = {path.name for path in (root / "mul_all").iterdir()}
+            self.assertTrue({"empty", "square-max", "unbalanced", "split", "ifma-band", "ntt-large"} <= mul_seeds)
             for width in [32, 64]:
                 text = (root / "decode_all" / f"array-exact-{width}").read_bytes()
                 zeros = len(text) - len(text.lstrip(b"1"))
@@ -128,16 +125,9 @@ class SeedCorpusTests(unittest.TestCase):
             self.assertEqual(
                 (root / "encode_all" / "carry-65537").read_bytes(), b"\xff" * 65_537,
             )
-            self.assertEqual((root / "encode_full_width" / "dense").read_bytes(), b"\x00\xa5")
-            self.assertEqual((root / "encode_full_width" / "leading-zeros").read_bytes(), b"\x80\x01\x02")
-            for index in range(1, 8):
-                expected = bytes([((index % 6) << 3) | index, 1, 2])
-                self.assertEqual((root / "encode_full_width" / f"mode-{index}").read_bytes(), expected)
-            for name, raw in [("dense", b"\x00\xa5"), ("carry", b"\x00\xff"), ("sparse", b"\x00\x00"),
-                              ("native", b"\x01\xa5"), ("portable", b"\x02\xa5"),
-                              ("native-owned", b"\x81\xa5"), ("portable-owned", b"\x82\xa5"),
-                              ("leading-zeros", b"\x21\xa5"), ("leading-zeros-owned", b"\xa1\xa5")]:
-                self.assertEqual((root / "encode_radix_full_width" / name).read_bytes(), raw)
+            for name, raw in [("dense", b"\x00\xa5"), ("carry", b"\x03\xff"), ("sparse", b"\x03\x00"),
+                              ("leading-zeros", b"\x23\xa5"), ("leading-zeros-owned", b"\xa3\xa5")]:
+                self.assertEqual((root / "encode_full_width" / name).read_bytes(), raw)
 
     def test_zero_run_seeds_encode_to_runs_of_ones(self):
         self.assertEqual(seed_corpus.base58_value(b"21"), 58)

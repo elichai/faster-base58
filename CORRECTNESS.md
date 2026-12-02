@@ -188,18 +188,22 @@ characters can expand text. These budgets are not format limits or coverage of
 every transform size. The 8,193-byte native mutation cap does not reach real NTT
 thresholds on the IFMA host; large boundary replay, MSan and Miri do exercise NTT.
 
-`encode_radix_full_width` uses an independent Malachite oracle on structured
-256 KiB / 1 MiB values, reaching owned large twiddles. Arbitrary large values
-remain outside this structured domain.
+`mul_all` directly fuzzes bigint multiplication and NTT primitives (`mul_with`,
+`ntt_mul`, `ntt_mul_wrapped`, including squaring, unbalanced `mul_blocks`,
+capped-`max_log` recursive `split`, and exact garbage-filled scratch buffers) on
+two arbitrary `u64` limb slices up to 16,384 raw bytes against
+`malachite_nz::Natural`.
 
-The optional `encode_full_width` target expands `&raw[1..]` into 65,537
-significant bytes with the first significant bit set (optionally prepending 1,024
-leading zero bytes via `raw[0]` bit 7). It selects one eligible encoder and one
-eligible decoder from `raw[0]` bits 0..6 and checks round-trip conversion against
-independent oracles. The pinned-source geometry audit places those values above
-the native NTT thresholds. Its default-policy native careful-ASan stage is
-**unverified**. It uses the Malachite oracle and skips out-of-domain backends.
-This structured domain does not include every value at that width.
+The optional `encode_full_width` target expands `&raw[1..]` into 256 KiB or 1 MiB
+of significant bytes with the first significant bit set (optionally prepending
+1,024 leading zero bytes via `raw[0]` bit 5). It selects one of the seven
+eligible $O(n \log n)$ encoders (`auto`, `ntt`, `ntt-cached`, `radix`,
+`radix-portable`, `ntt-portable`, `malachite`) from `raw[0]` bits 0..5 and checks
+encoding against Malachite's independent conversion and the residue check,
+exceeding native IFMA NTT thresholds at 256 KiB and reaching owned `log19`
+twiddles above `CACHE_MAX_LOG = 18` at 1 MiB. Its default-policy native
+careful-ASan stage is **unverified**. This structured domain does not include
+every value at either width.
 
 The structured expander uses `raw[0]` as a dedicated control byte and `&raw[1..]`
 as the payload seed, retaining periodic cases and deterministic SplitMix64

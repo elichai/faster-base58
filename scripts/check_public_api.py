@@ -19,7 +19,8 @@ NAMES += ['encode_radix', 'encode_radix_portable', 'decode', 'encode_into', 'dec
           'encode_string', 'decode_vec', 'decode_array', 'max_encoded_len',
           'Encoder', 'Decoder']
 HOOKS = ['Multiplier', 'Leaves', 'decode_with', 'encode_tuned', 'ifma_threshold',
-         'mul_with', 'scratch_len', 'encode_karatsuba_with', 'encode_matrix_with',
+         'mul_with', 'scratch_len', 'fold_wrapped', 'ntt_mul', 'ntt_mul_wrapped',
+         'encode_karatsuba_with', 'encode_matrix_with',
          'encode_matrix_whole', 'encode_matrix_cache_memory', 'fixed_matrix_table_bytes',
          'decode_matrix_cache_memory', 'decode_matrix_forced', 'decode_ntt_with',
          'encode_ntt_with', 'decode_ntt_same_leaves', 'encode_ntt_same_leaves',

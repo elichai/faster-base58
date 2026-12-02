@@ -166,5 +166,6 @@ fuzz_target!(init: isa::init(), |data: &[u8]| {
         return;
     }
     let selector = support::scalar::selector(data);
-    support::fuzz_round_trip(data, selector);
+    // Pure encoder target: `decode_all` covers decoding separately up to 89,502 chars.
+    support::fuzz_encode(data, selector);
 });

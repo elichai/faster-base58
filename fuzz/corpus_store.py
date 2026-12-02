@@ -9,8 +9,11 @@ import stat
 import tempfile
 from pathlib import Path
 
-TARGETS = ("encode_all", "decode_all", "encode_full_width", "encode_radix_full_width",
-           "check_all", "decode_full_width")
+TARGETS = ("encode_all", "decode_all", "check_all", "mul_all",
+           "encode_full_width", "decode_full_width")
+# Legacy target directories still allowed when reading an older fuzz-corpus snapshot;
+# skipped by sample/replace so the next publication drops them cleanly.
+RETIRED_TARGETS = ("encode_radix_full_width",)
 MAX_BYTES = 89_502
 MAX_ITEMS = 50_000
 MAX_TOTAL_BYTES = 512 * 1024 * 1024
@@ -24,11 +27,12 @@ def _regular(path):
     return stat.S_ISREG(path.lstat().st_mode)
 
 
-def _target_directories(root):
+def _target_directories(root, *, include_retired=False):
     if root.is_symlink() or not root.is_dir():
         raise ValueError(f"corpus root is not a directory: {root}")
+    allowed = set(TARGETS) | (set(RETIRED_TARGETS) if include_retired else set())
     for entry in sorted(root.iterdir()):
-        if entry.name not in TARGETS or entry.is_symlink() or not entry.is_dir():
+        if entry.name not in allowed or entry.is_symlink() or not entry.is_dir():
             raise ValueError(f"unsupported corpus target: {entry}")
         yield entry
 
@@ -51,7 +55,7 @@ def validate(root, max_bytes=MAX_BYTES, max_items=MAX_ITEMS, max_total_bytes=MAX
     """Reject a replay corpus with a bad target, file type, size, or name."""
     items = 0
     total_bytes = 0
-    for directory in _target_directories(root):
+    for directory in _target_directories(root, include_retired=True):
         for _entry, data, _digest in _inputs(directory, max_bytes, canonical=True):
             items += 1
             total_bytes += len(data)
@@ -70,14 +74,16 @@ def target_digests(root, max_bytes=MAX_BYTES):
     }
 
 
-def _add(incoming, corpus, max_bytes, exclude):
+def _add(incoming, corpus, max_bytes, exclude, *, skip_retired=False):
     if corpus.is_symlink():
         raise ValueError(f"corpus root is not a directory: {corpus}")
     corpus.mkdir(parents=True, exist_ok=True)
     if not corpus.is_dir():
         raise ValueError(f"corpus root is not a directory: {corpus}")
     added = {target: [] for target in TARGETS}
-    for directory in _target_directories(incoming):
+    for directory in _target_directories(incoming, include_retired=skip_retired):
+        if directory.name not in TARGETS:
+            continue
         destination = corpus / directory.name
         destination.mkdir(parents=True, exist_ok=True)
         if destination.is_symlink() or not destination.is_dir():
@@ -119,7 +125,9 @@ def sample(incoming, corpus, *, limit, seed, target_limits=None):
     counts = dict.fromkeys(TARGETS, 0)
     for target in TARGETS:
         (corpus / target).mkdir()
-    for directory in _target_directories(incoming):
+    for directory in _target_directories(incoming, include_retired=True):
+        if directory.name not in TARGETS:
+            continue
         target_limit = overrides.get(directory.name, limit)
         # Hash ranking makes selection reproducible and rotates it with the run ID.
         inputs = sorted(directory.iterdir(), key=lambda path:
@@ -147,7 +155,7 @@ def replace(incoming, corpus, exclude=None, max_bytes=MAX_BYTES):
         for target in TARGETS:
             (fresh / target).mkdir()
         for root in incoming:
-            _add(root, fresh, max_bytes, excluded)
+            _add(root, fresh, max_bytes, excluded, skip_retired=True)
         validate(fresh, max_bytes=max_bytes)
     except BaseException:
         shutil.rmtree(fresh)

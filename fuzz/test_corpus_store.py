@@ -35,19 +35,32 @@ class CorpusStoreTests(unittest.TestCase):
             self.assertEqual(added, {"encode_all": [digest]})
             self.assertEqual((root / "corpora" / "encode_all" / digest).read_bytes(), b"same input")
 
-    def test_radix_target_can_be_staged_and_validated(self):
+    def test_mul_target_can_be_staged_and_retired_target_is_dropped_on_replace(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
-            incoming = root / "incoming" / "encode_radix_full_width"
+            incoming = root / "incoming" / "mul_all"
             incoming.mkdir(parents=True)
-            (incoming / "dense").write_bytes(b"\xa5")
+            (incoming / "limbs").write_bytes(b"\x05\x80" + b"\xff" * 16)
 
             added = corpus_store.stage(root / "incoming", root / "corpora")
 
-            digest = corpus_store.digest(b"\xa5")
-            self.assertEqual(added, {"encode_radix_full_width": [digest]})
-            self.assertEqual((root / "corpora" / "encode_radix_full_width" / digest).read_bytes(), b"\xa5")
+            digest = corpus_store.digest(b"\x05\x80" + b"\xff" * 16)
+            self.assertEqual(added, {"mul_all": [digest]})
+            self.assertEqual((root / "corpora" / "mul_all" / digest).read_bytes(),
+                             b"\x05\x80" + b"\xff" * 16)
+            # Retired directories in an older fuzz-corpus snapshot still validate, are skipped
+            # by sample, and are removed when replace writes the active target set.
+            retired = root / "corpora" / "encode_radix_full_width"
+            retired.mkdir(parents=True)
+            old_digest = corpus_store.digest(b"\xa5")
+            (retired / old_digest).write_bytes(b"\xa5")
             corpus_store.validate(root / "corpora")
+            sampled = corpus_store.sample(root / "corpora", root / "sample", limit=4, seed="1")
+            self.assertEqual(sampled["mul_all"], 1)
+            self.assertNotIn("encode_radix_full_width", sampled)
+            counts = corpus_store.replace([root / "corpora"], root / "corpora")
+            self.assertEqual(counts["mul_all"], 1)
+            self.assertFalse((root / "corpora" / "encode_radix_full_width").exists())
 
     def test_stage_rejects_symlinks_and_oversized_files(self):
         with TemporaryDirectory() as directory:
@@ -110,7 +123,7 @@ class CorpusStoreTests(unittest.TestCase):
             counts = corpus_store.replace([root / "first", root / "second"], corpus)
 
             self.assertEqual(counts, {"encode_all": 2, "decode_all": 0,
-                                      "encode_full_width": 0, "encode_radix_full_width": 0,
+                                      "encode_full_width": 0, "mul_all": 0,
                                       "check_all": 0, "decode_full_width": 0})
             self.assertEqual(sorted(path.name for path in (corpus / "encode_all").iterdir()),
                              sorted(corpus_store.digest(data) for data in [b"kept", b"also kept"]))

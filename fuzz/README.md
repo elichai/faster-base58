@@ -20,9 +20,9 @@ or a prefix) on a subset of inputs. Exhaustive multi-capacity checks remain in t
 unit and property suites. Decoding checks the first
 invalid byte index. The public decoder takes raw bytes, so decode also passes the
 fuzz input unchanged, including invalid UTF-8. The backend hooks take `&str`, so
-they see malformed UTF-8 only after lossy conversion. The encode targets then
-decode the expected text with every eligible decoder and expect the original input, so
-they need no decode oracle.
+they see malformed UTF-8 only after lossy conversion. `encode_all` focuses on
+encoding across all eligible encoders (`decode_all` covers decoding separately up
+to 89,502 characters).
 
 The forced `radix` and `radix-portable` encoders bypass production CPU and size
 selection, so differential checks exercise them on every target. Both fall back
@@ -51,32 +51,39 @@ so zero subtrees and sparse carry paths do not depend on random mutations.
 runs of `1`, so that zero leaves and subtrees of the division tree are covered from
 the start.
 
-`encode_radix_full_width` expands `&raw[1..]` to 256 KiB or 1 MiB of significant
-bytes, selected by `raw[0]` bit 7, sets the first significant byte's high bit, and
-prepends 1,024 leading zero bytes when bit 5 is set. Bits 0..5 select automatic,
-forced radix or portable radix encoding and check it against Malachite's
-independent integer conversion, with an exact/oversized buffer and occasional
-short-buffer checks. Every callback performs a full conversion; native/portable
-seeds initialize both forced hooks. Avoiding the quadratic bs58 oracle makes large
-mutations practical. Shrinking cannot avoid the cached production route on NEON;
-1 MiB cases also reach owned twiddles above log18. The `full-width` feature
-enables it; the optional manual Verification fuzz dispatch runs 180-second careful
-ASan campaigns for default/cache and requires actual mutations. This structured
-input domain does not cover every value at either width.
+`mul_all` fuzzes bigint multiplication and NTT arithmetic directly on two
+arbitrary little-endian `u64` limb slices up to 16,384 raw bytes (2,048 total
+limbs), comparing `mul_with` (schoolbook, Karatsuba, unbalanced `mul_blocks`,
+and native AVX-512 IFMA), `ntt_mul` (owned/cached, SIMD/portable,
+prepared/unprepared, squaring, and capped-`max_log` recursive `split`), and
+`ntt_mul_wrapped` (`mul_wrapped` / `mul_power_wrapped` modulo `2^(64 L) - 1`)
+against `malachite_nz::Natural` with exact garbage-filled scratch buffers.
 
-The three full-width targets share a deterministic expander where `raw[0]` is a
+`encode_full_width` expands `&raw[1..]` to 256 KiB or 1 MiB of significant
+bytes, selected by `raw[0]` bit 7, sets the first significant byte's high bit, and
+prepends 1,024 leading zero bytes when bit 5 is set. Bits 0..5 select one backend
+from the seven $O(n \log n)$ encoders eligible at that width (`auto`, `ntt`,
+`ntt-cached`, `radix`, `radix-portable`, `ntt-portable`, `malachite`) and check it
+against Malachite's independent integer conversion and the residue check, with
+an exact/oversized buffer and occasional short-buffer checks. Every callback
+performs a full conversion; 256 KiB exceeds native IFMA NTT thresholds and 1 MiB
+reaches owned `log19` twiddles above `CACHE_MAX_LOG = 18` for both radix and
+division-tree NTT encoders. The `full-width` feature enables it; the optional
+manual Verification fuzz dispatch runs 180-second careful ASan campaigns for
+default/cache and requires actual mutations. This structured input domain does not
+cover every value at either width.
+
+The two full-width targets share a deterministic expander where `raw[0]` is a
 dedicated control byte and `&raw[1..]` is the payload seed, so mutating payload
 bytes stays on the same width, mode and backend. With bit 6 clear, the payload
 pattern repeats (defaulting to `0xA5` when empty). With bit 6 set, the payload
 seeds a SplitMix64 stream and overlays the start of the output. Both modes remain
 in the seeds. This adds nonperiodic large values; it does not add entropy to the
-seed or cover every value at the expanded width. In `encode_full_width`, bits 0..3
-select one eligible encoder and bits 3..6 select one eligible decoder at 65,537
-significant bytes, while bit 7 prepends 1,024 leading zero bytes. Because
-periodic/SplitMix64 expansion prevents compare-tracing hooks inside large
-arithmetic loops from guiding raw-byte mutations, the three full-width targets run
-with `--no-trace-compares` and without `-use_value_profile=1`, keeping libFuzzer's
-8-bit edge counters, ASan, debug assertions and overflow checks.
+seed or cover every value at the expanded width. Because periodic/SplitMix64
+expansion prevents compare-tracing hooks inside large arithmetic loops from
+guiding raw-byte mutations, both full-width targets run with `--no-trace-compares`
+and without `-use_value_profile=1`, keeping libFuzzer's 8-bit edge counters, ASan,
+debug assertions and overflow checks.
 
 `decode_full_width` maps the expansion to valid Base58 at 128 KiB or 2 MiB of
 text, selected by `raw[0]` bit 7. Bit 5 adds a quarter-width run of leading `1`s;
