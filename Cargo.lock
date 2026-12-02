@@ -401,7 +401,7 @@ dependencies = [
 
 [[package]]
 name = "faster-base58"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "basexx",
  "bs58",

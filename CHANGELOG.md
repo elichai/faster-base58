@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [0.2.1](https://github.com/elichai/faster-base58/compare/v0.2.0...v0.2.1) - 2026-12-02
+
+### Other
+
+- Refresh public benchmark figures, timings, sizes, and heap docs ([#129](https://github.com/elichai/faster-base58/pull/129))
+- add inline attributes to hot dispatch wrappers and small helpers ([#128](https://github.com/elichai/faster-base58/pull/128))
+- Add multi-piece polynomial CRT Plan and base 58^5 to radix encoder ([#116](https://github.com/elichai/faster-base58/pull/116))
+- Reduce encoder/decoder heap usage and add AVX2 radix Garner dispatch ([#113](https://github.com/elichai/faster-base58/pull/113))
+- parallelize coverage, big-endian, and Miri jobs without reducing checks ([#125](https://github.com/elichai/faster-base58/pull/125))
+- Remove dead factored chunk-twiddle branches and test MAX_LOG boundary
+- Carve NTT pieces sums buffers only when operands exceed SUMS_BLOCKS ([#119](https://github.com/elichai/faster-base58/pull/119))
+- Factor CT/GS NTT twiddle tables with L1 chunk materialization
+- Switch NTT to Cooley-Tukey / Gentleman-Sande with half-length twiddles and L1 blocking
+
 ## [0.2.0](https://github.com/elichai/faster-base58/compare/v0.1.0...v0.2.0) - 2026-11-30
 
 ### Other
