@@ -23,7 +23,8 @@ HOOKS = ['Multiplier', 'Leaves', 'decode_with', 'encode_tuned', 'ifma_threshold'
          'encode_matrix_whole', 'encode_matrix_cache_memory', 'fixed_matrix_table_bytes',
          'decode_matrix_cache_memory', 'decode_matrix_forced', 'decode_ntt_with',
          'encode_ntt_with', 'decode_ntt_same_leaves', 'encode_ntt_same_leaves',
-         'ntt_cache_memory']
+         'ntt_cache_memory', 'MATRIX_ENCODE_MIN_BYTES', 'MATRIX_ENCODE_MAX_BYTES',
+         'MATRIX_DECODE_MIN_CHARS', 'MATRIX_DECODE_MAX_CHARS', 'dc_decode_min_digits']
 PROFILES = [('default', [], True), ('cache', ['cache'], True),
             ('internals', ['__internals'], True), ('cache-internals', ['cache', '__internals'], True),
             ('no-alloc', [], False), ('no-alloc-check', ['check'], False), ('check', ['check'], True)]

@@ -3,27 +3,31 @@
 use rand_xoshiro::Xoshiro256PlusPlus;
 use rand_xoshiro::rand_core::{Rng, SeedableRng};
 
-use crate::common::{ALPHABET, DIGITS, all_valid};
+use crate::common::{ALPHABET, DIGITS, all_valid, split_zeros};
 use crate::dc::min_digits;
 use crate::internals::{
-    decode_batched, decode_karatsuba, decode_matrix, decode_matrix_portable, decode_ntt,
-    decode_ntt_cached, decode_ntt_portable,
+    MATRIX_DECODE_MAX_CHARS, decode_batched, decode_karatsuba, decode_matrix,
+    decode_matrix_portable, decode_ntt, decode_ntt_cached, decode_ntt_portable,
 };
 use crate::{Error, decode, decode_malachite};
 
 pub(crate) type Decode = fn(&str, &mut [u8]) -> Result<usize, Error>;
 
-/// Every decoder under test. Add new ones here.
-const DECODERS: &[(&str, Decode)] = &[
-    ("batched", decode_batched),
-    ("auto", decode),
-    ("dc", decode_karatsuba),
-    ("ntt", decode_ntt),
-    ("ntt-cached", decode_ntt_cached),
-    ("ntt-portable", decode_ntt_portable),
-    ("dc-malachite", decode_malachite),
-    ("matrix", decode_matrix),
-    ("matrix-portable", decode_matrix_portable),
+/// Every decoder under test, with its maximum supported significant character count.
+const DECODERS: &[(&str, usize, Decode)] = &[
+    ("batched", usize::MAX, decode_batched),
+    ("auto", usize::MAX, decode),
+    ("dc", usize::MAX, decode_karatsuba),
+    ("ntt", usize::MAX, decode_ntt),
+    ("ntt-cached", usize::MAX, decode_ntt_cached),
+    ("ntt-portable", usize::MAX, decode_ntt_portable),
+    ("dc-malachite", usize::MAX, decode_malachite),
+    ("matrix", MATRIX_DECODE_MAX_CHARS, decode_matrix),
+    (
+        "matrix-portable",
+        MATRIX_DECODE_MAX_CHARS,
+        decode_matrix_portable,
+    ),
 ];
 
 /// Decodes into an ample buffer and checks nothing past the result was written.
@@ -50,7 +54,11 @@ fn check(s: &str) -> Result<Vec<u8>, usize> {
         bs58::decode::Error::NonAsciiCharacter { index } => index,
         e => panic!("bs58: {e:?}"),
     });
-    for &(name, f) in DECODERS {
+    let sig = split_zeros(s.as_bytes()).1.len();
+    for &(name, max_sig, f) in DECODERS {
+        if sig > max_sig {
+            continue;
+        }
         let got = decode_vec(f, s).map_err(|e| match e {
             Error::InvalidCharacter { index } => index,
             e => panic!("{name}: {e:?}"),
@@ -149,8 +157,12 @@ fn large_inputs_match_batched() {
         zero_run,
         format!("111{}", "z".repeat(len)),
     ] {
+        let sig = split_zeros(s.as_bytes()).1.len();
         let want = decode_vec(decode_batched, &s);
-        for &(name, f) in DECODERS {
+        for &(name, max_sig, f) in DECODERS {
+            if sig > max_sig {
+                continue;
+            }
             assert!(decode_vec(f, &s) == want, "{name}, {} chars", s.len());
         }
     }
@@ -183,7 +195,11 @@ fn random_buffer_sizes() {
             n + 1,
             rng.next_u32() as usize % (n + 2),
         ];
-        for &(name, f) in DECODERS {
+        let sig = split_zeros(s.as_bytes()).1.len();
+        for &(name, max_sig, f) in DECODERS {
+            if sig > max_sig {
+                continue;
+            }
             for size in sizes {
                 let mut out = vec![0xAA; size];
                 let got = f(&s, &mut out);
@@ -225,7 +241,7 @@ fn errors_match_bs58() {
 
 #[test]
 fn edge_cases() {
-    for &(_, f) in DECODERS {
+    for &(_, _, f) in DECODERS {
         assert_eq!(f("", &mut []), Ok(0));
         assert_eq!(decode_vec(f, "111"), Ok(vec![0, 0, 0]));
         assert_eq!(decode_vec(f, "1112"), Ok(vec![0, 0, 0, 1]));

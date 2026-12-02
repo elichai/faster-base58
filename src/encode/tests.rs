@@ -7,29 +7,34 @@ use rand_xoshiro::Xoshiro256PlusPlus;
 use rand_xoshiro::rand_core::{Rng, SeedableRng};
 
 use super::dc::karatsuba::DC_THRESHOLD;
-use super::{max_encoded_len, min_digits};
+use super::{max_encoded_len, min_digits, split_zeros};
 use crate::common::ALPHABET;
 use crate::internals::{
-    encode_batched, encode_karatsuba, encode_matrix, encode_matrix_portable, encode_ntt,
-    encode_ntt_cached, encode_ntt_portable, encode_radix, encode_radix_portable,
+    MATRIX_ENCODE_MAX_BYTES, encode_batched, encode_karatsuba, encode_matrix,
+    encode_matrix_portable, encode_ntt, encode_ntt_cached, encode_ntt_portable, encode_radix,
+    encode_radix_portable,
 };
 use crate::{BufferTooSmall, decode, encode, encode_malachite};
 
 pub(crate) type Encode = fn(&[u8], &mut [u8]) -> Result<usize, BufferTooSmall>;
 
-/// Every encoder under test. Add new ones here.
-const ENCODERS: &[(&str, Encode)] = &[
-    ("batched", encode_batched),
-    ("auto", encode),
-    ("dc", encode_karatsuba),
-    ("ntt", encode_ntt),
-    ("ntt-cached", encode_ntt_cached),
-    ("ntt-portable", encode_ntt_portable),
-    ("radix", encode_radix),
-    ("radix-portable", encode_radix_portable),
-    ("dc-malachite", encode_malachite),
-    ("matrix", encode_matrix),
-    ("matrix-portable", encode_matrix_portable),
+/// Every encoder under test, with its maximum supported significant byte count.
+const ENCODERS: &[(&str, usize, Encode)] = &[
+    ("batched", usize::MAX, encode_batched),
+    ("auto", usize::MAX, encode),
+    ("dc", usize::MAX, encode_karatsuba),
+    ("ntt", usize::MAX, encode_ntt),
+    ("ntt-cached", usize::MAX, encode_ntt_cached),
+    ("ntt-portable", usize::MAX, encode_ntt_portable),
+    ("radix", usize::MAX, encode_radix),
+    ("radix-portable", usize::MAX, encode_radix_portable),
+    ("dc-malachite", usize::MAX, encode_malachite),
+    ("matrix", MATRIX_ENCODE_MAX_BYTES, encode_matrix),
+    (
+        "matrix-portable",
+        MATRIX_ENCODE_MAX_BYTES,
+        encode_matrix_portable,
+    ),
 ];
 
 /// Encodes into an ample buffer and checks nothing past the result was written.
@@ -84,7 +89,11 @@ fn ten_digits_matches_division() {
 /// one and one a byte short.
 fn check(data: &[u8]) {
     let want = bs58::encode(data).into_vec();
-    for &(name, f) in ENCODERS {
+    let sig = split_zeros(data).1.len();
+    for &(name, max_sig, f) in ENCODERS {
+        if sig > max_sig {
+            continue;
+        }
         assert!(encode_vec(f, data) == want, "{name}: {} bytes", data.len());
         let mut exact = vec![0xAA; want.len()];
         assert_eq!(f(data, &mut exact), Ok(want.len()), "{name}: exact buffer");
@@ -163,7 +172,11 @@ fn random_buffer_sizes() {
             n + 1,
             rng.next_u32() as usize % (n + 2),
         ];
-        for &(name, f) in ENCODERS {
+        let sig = split_zeros(&data).1.len();
+        for &(name, max_sig, f) in ENCODERS {
+            if sig > max_sig {
+                continue;
+            }
             for size in sizes {
                 let mut out = vec![0xAA; size];
                 let got = f(&data, &mut out);
@@ -184,7 +197,7 @@ fn random_buffer_sizes() {
 
 #[test]
 fn edge_cases() {
-    for &(name, f) in ENCODERS {
+    for &(name, _, f) in ENCODERS {
         assert_eq!(f(&[], &mut []), Ok(0), "{name}");
         assert_eq!(encode_vec(f, &[0, 0, 0]), b"111", "{name}");
         assert_eq!(encode_vec(f, &[0, 0, 0, 1]), b"1112", "{name}");
@@ -212,11 +225,15 @@ fn large_inputs_round_trip() {
         zero_run,
         [vec![0; 3], vec![0xFF; len]].concat(),
     ] {
-        let want = encode_vec(ENCODERS[0].1, &data);
+        let sig = split_zeros(&data).1.len();
+        let want = encode_vec(ENCODERS[0].2, &data);
         let mut back = vec![0; data.len()];
         let n = decode(core::str::from_utf8(&want).unwrap(), &mut back).unwrap();
         assert!(back[..n] == data[..], "round trip, {} bytes", data.len());
-        for &(name, f) in &ENCODERS[1..] {
+        for &(name, max_sig, f) in &ENCODERS[1..] {
+            if sig > max_sig {
+                continue;
+            }
             assert!(encode_vec(f, &data) == want, "{name}, {} bytes", data.len());
         }
     }
@@ -235,7 +252,11 @@ fn malachite_encode(data: &[u8]) -> Vec<u8> {
 
 fn check_huge_input(data: &[u8]) {
     let want = malachite_encode(data);
-    for &(name, f) in &ENCODERS[1..] {
+    let sig = split_zeros(data).1.len();
+    for &(name, max_sig, f) in &ENCODERS[1..] {
+        if sig > max_sig {
+            continue;
+        }
         assert!(encode_vec(f, data) == want, "{name}, {} bytes", data.len());
     }
 }

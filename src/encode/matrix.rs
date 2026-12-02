@@ -104,6 +104,7 @@ pub(crate) mod entry {
     /// leaf. On Zen 5, in one binary, the NTT encoder with matrix leaves took 3% more time
     /// than the matrix at 3584 bytes with default flags and 3.5–6% less at 3840 and 4096
     /// (historically 7–11% less from 3584 with native flags).
+    #[cfg(any(feature = "cache", test))]
     pub(crate) const IFMA_CAP: usize = 3584;
 
     pub(crate) const MAX_INPUT: usize = MAX_BYTES;
@@ -112,7 +113,7 @@ pub(crate) mod entry {
 /// Comparison and tuning hooks; production conversions keep using the core below.
 #[cfg(any(test, feature = "__internals"))]
 pub(crate) mod internals {
-    use super::entry::{IFMA_CAP, MATRIX_MIN, MAX_INPUT};
+    use super::entry::MATRIX_MIN;
     use super::*;
     use crate::matrix::internals::PANEL_PORTABLE;
 
@@ -121,8 +122,10 @@ pub(crate) mod internals {
         digits,
     };
 
-    /// General matrix encoding, with batched and NTT fallbacks outside its useful range.
+    /// General matrix encoding, with a batched fallback below [`MATRIX_MIN`].
     /// Fixed 32/64-byte encoders belong to both public allocation policies, not this hook.
+    ///
+    /// Requires at most `MAX_BYTES` (8,192) significant bytes after leading zeros.
     ///
     /// # Errors
     /// Returns [`BufferTooSmall`] if `output` cannot hold the encoded string.
@@ -144,6 +147,8 @@ pub(crate) mod internals {
     /// [`encode_matrix`] with [`crate::internals::encode_batched`] below
     /// `min` bytes and without the fixed-size path, for tuning.
     ///
+    /// Requires at most `MAX_BYTES` (8,192) significant bytes after leading zeros.
+    ///
     /// # Errors
     /// Returns [`BufferTooSmall`] if `output` cannot hold the encoded string.
     pub fn encode_matrix_with(
@@ -163,14 +168,6 @@ pub(crate) mod internals {
         let (zeros, x) = super::super::split_zeros(input);
         if x.len() < min {
             return super::super::batched::encode_parts(zeros, x, output);
-        }
-        let cap = if crate::mul::ifma_threshold() != 0 {
-            IFMA_CAP
-        } else {
-            MAX_INPUT
-        };
-        if x.len() > cap {
-            return crate::ntt::internals::cached::encode_ntt_cached(input, output);
         }
         encode_parts(k, zeros, x, output)
     }
@@ -667,9 +664,10 @@ mod tests {
     #[test]
     fn leading_zeros_around_threshold() {
         let mut rng = Xoshiro256PlusPlus::seed_from_u64(32);
-        let real: [(&str, Encode); 2] = [
-            ("best", encode_matrix),
-            ("portable", encode_matrix_portable),
+        let real: [(&str, Encode, usize); 3] = [
+            ("auto", crate::encode, usize::MAX),
+            ("best", encode_matrix, MAX_BYTES),
+            ("portable", encode_matrix_portable, MAX_BYTES),
         ];
         let caps = [IFMA_CAP, IFMA_CAP + 1, MAX_BYTES, MAX_BYTES + 1];
         for bytes in [MATRIX_MIN - 1, MATRIX_MIN, MATRIX_MIN + 1]
@@ -681,7 +679,10 @@ mod tests {
                 x[0] |= 1;
                 let data = [vec![0; zeros], x].concat();
                 let want = encode_vec(encode_batched, &data);
-                for (name, f) in real {
+                for (name, f, max_sig) in real {
+                    if bytes > max_sig {
+                        continue;
+                    }
                     let at = format!("{name}: {zeros} zeros, {bytes} bytes");
                     assert!(encode_vec(f, &data) == want, "{at}");
                     let mut exact = vec![0; want.len()];
@@ -691,6 +692,13 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    #[should_panic(expected = "bytes for one matrix")]
+    fn encode_matrix_panics_above_max_bytes() {
+        let data = vec![0xFF; MAX_BYTES + 1];
+        let _ = encode_matrix(&data, &mut vec![0; max_encoded_len(data.len())]);
     }
 
     /// Several threads encode in every size class at once.

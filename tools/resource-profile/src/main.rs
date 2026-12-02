@@ -114,8 +114,10 @@ fn max_bytes(backend: &str, operation: &str) -> usize {
     match backend {
         "batched" | "no-alloc" | "bs58" => 65_536,
         "five8" => 64,
-        "matrix-forced" if operation == "encode" => 8192,
-        "matrix-forced" => 5632,
+        "matrix" | "matrix-portable" | "matrix-forced" if operation == "encode" => {
+            internals::MATRIX_ENCODE_MAX_BYTES
+        }
+        "matrix" | "matrix-portable" | "matrix-forced" => 4096,
         _ => MAX_INPUT_BYTES,
     }
 }

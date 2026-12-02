@@ -232,7 +232,14 @@ jobs:
       - run: python3 fuzz/corpus_store.py validate .fuzz-corpus/corpora
       - run: mkdir -p fuzz/logs
       # Initialization consumes max_total_time, but libFuzzer only checks it afterward.
-      - run: python3 fuzz/corpus_store.py sample .fuzz-corpus/corpora fuzz/campaign --limit 16 --seed "$FUZZ_SEED"
+      # Cap stored seeds lower on full-width targets so initialization stays well under budget.
+      - run: >-
+          python3 fuzz/corpus_store.py sample .fuzz-corpus/corpora fuzz/campaign
+          --limit 16
+          --target-limit encode_full_width=4
+          --target-limit encode_radix_full_width=4
+          --target-limit decode_full_width=4
+          --seed "$FUZZ_SEED"
       - run: cp -a fuzz/corpus/encode_all fuzz/corpus/decode_all fuzz/corpus/encode_full_width fuzz/corpus/encode_radix_full_width fuzz/corpus/check_all fuzz/corpus/decode_full_width fuzz/campaign/
       - run: |
           cargo +${{ env.RUST_NIGHTLY }} fuzz run --verbose --sanitizer address --debug-assertions --no-default-features ${{ matrix.args }} encode_all fuzz/campaign/encode_all -- ${{ matrix.profile }} -seed="$FUZZ_SEED" -max_total_time="$FUZZ_SECONDS" -max_len=65537 -timeout=120 -rss_limit_mb=4096 -print_corpus_stats=1 -print_final_stats=1 2>&1 | tee fuzz/logs/encode_all.log
@@ -240,26 +247,29 @@ jobs:
       - run: |
           cargo +${{ env.RUST_NIGHTLY }} fuzz run --verbose --sanitizer address --debug-assertions --no-default-features ${{ matrix.args }} decode_all fuzz/campaign/decode_all -- -dict=fuzz/base58.dict ${{ matrix.profile }} -seed="$FUZZ_SEED" -max_total_time="$FUZZ_SECONDS" -max_len=89502 -timeout=120 -rss_limit_mb=4096 -print_corpus_stats=1 -print_final_stats=1 2>&1 | tee fuzz/logs/decode_all.log
           python3 fuzz/check_mutations.py fuzz/logs/decode_all.log --seconds "$FUZZ_SECONDS"
+      # Full-width targets expand raw bytes through periodic/SplitMix64 generators, so
+      # compare tracing and value-profile tracking inside 65 KiB-2 MiB arithmetic loops
+      # add 5-7x overhead without guiding payload mutations (edge counters stay enabled).
       - run: |
-          cargo +${{ env.RUST_NIGHTLY }} fuzz run --verbose --sanitizer address --debug-assertions --no-default-features ${{ matrix.full_width_args }} encode_full_width fuzz/campaign/encode_full_width -- ${{ matrix.profile }} -seed="$FUZZ_SEED" -max_total_time="$FUZZ_SECONDS" -max_len=8193 -timeout=120 -rss_limit_mb=4096 -print_corpus_stats=1 -print_final_stats=1 2>&1 | tee fuzz/logs/encode_full_width.log
+          cargo +${{ env.RUST_NIGHTLY }} fuzz run --verbose --sanitizer address --no-trace-compares --debug-assertions --no-default-features ${{ matrix.full_width_args }} encode_full_width fuzz/campaign/encode_full_width -- -seed="$FUZZ_SEED" -max_total_time="$FUZZ_SECONDS" -max_len=8193 -timeout=120 -rss_limit_mb=4096 -print_corpus_stats=1 -print_final_stats=1 2>&1 | tee fuzz/logs/encode_full_width.log
           python3 fuzz/check_mutations.py fuzz/logs/encode_full_width.log --seconds "$FUZZ_SECONDS"
       - run: |
-          cargo +${{ env.RUST_NIGHTLY }} fuzz run --verbose --sanitizer address --debug-assertions --no-default-features ${{ matrix.full_width_args }} encode_radix_full_width fuzz/campaign/encode_radix_full_width -- ${{ matrix.profile }} -seed="$FUZZ_SEED" -max_total_time="$FUZZ_SECONDS" -max_len=8193 -timeout=120 -rss_limit_mb=4096 -print_corpus_stats=1 -print_final_stats=1 2>&1 | tee fuzz/logs/encode_radix_full_width.log
+          cargo +${{ env.RUST_NIGHTLY }} fuzz run --verbose --sanitizer address --no-trace-compares --debug-assertions --no-default-features ${{ matrix.full_width_args }} encode_radix_full_width fuzz/campaign/encode_radix_full_width -- -seed="$FUZZ_SEED" -max_total_time="$FUZZ_SECONDS" -max_len=8193 -timeout=120 -rss_limit_mb=4096 -print_corpus_stats=1 -print_final_stats=1 2>&1 | tee fuzz/logs/encode_radix_full_width.log
           python3 fuzz/check_mutations.py fuzz/logs/encode_radix_full_width.log --seconds "$FUZZ_SECONDS"
       - run: |
           cargo +${{ env.RUST_NIGHTLY }} fuzz run --verbose --sanitizer address --debug-assertions --no-default-features ${{ matrix.full_width_args }} check_all fuzz/campaign/check_all -- ${{ matrix.profile }} -seed="$FUZZ_SEED" -max_total_time="$FUZZ_SECONDS" -max_len=8193 -timeout=120 -rss_limit_mb=4096 -print_corpus_stats=1 -print_final_stats=1 2>&1 | tee fuzz/logs/check_all.log
           python3 fuzz/check_mutations.py fuzz/logs/check_all.log --seconds "$FUZZ_SECONDS"
       - run: |
-          cargo +${{ env.RUST_NIGHTLY }} fuzz run --verbose --sanitizer address --debug-assertions --no-default-features ${{ matrix.full_width_args }} decode_full_width fuzz/campaign/decode_full_width -- ${{ matrix.profile }} -seed="$FUZZ_SEED" -max_total_time="$FUZZ_SECONDS" -max_len=8193 -timeout=120 -rss_limit_mb=4096 -print_corpus_stats=1 -print_final_stats=1 2>&1 | tee fuzz/logs/decode_full_width.log
+          cargo +${{ env.RUST_NIGHTLY }} fuzz run --verbose --sanitizer address --no-trace-compares --debug-assertions --no-default-features ${{ matrix.full_width_args }} decode_full_width fuzz/campaign/decode_full_width -- -seed="$FUZZ_SEED" -max_total_time="$FUZZ_SECONDS" -max_len=8193 -timeout=120 -rss_limit_mb=4096 -print_corpus_stats=1 -print_final_stats=1 2>&1 | tee fuzz/logs/decode_full_width.log
           python3 fuzz/check_mutations.py fuzz/logs/decode_full_width.log --seconds "$FUZZ_SECONDS"
       - run: mkdir -p fuzz/publish
       - run: >-
           python3 fuzz/provenance.py --output fuzz/publish/provenance.json
           --field source_commit=${{ github.sha }} --field corpus_commit=${{ needs.corpus_snapshot.outputs.revision }}
           --field run_id=${{ github.run_id }} --field arch=${{ matrix.arch }} --field target_cpu=${{ matrix.cpu }}
-          --field features=${{ matrix.label }} --field sanitizer=address --field debug_assertions=true --field value_profile=${{ matrix.profile != '' }} --field seed="$FUZZ_SEED"
+          --field features=${{ matrix.label }} --field sanitizer=address --field debug_assertions=true --field value_profile=${{ matrix.profile != '' }} --field full_width_value_profile=false --field full_width_trace_compares=false --field seed="$FUZZ_SEED"
           --field seconds_per_target="$FUZZ_SECONDS" --field rust_toolchain=${{ env.RUST_NIGHTLY }}
-          --field stored_seed_limit=16 --field stored_seed_selection=sha256-rank-v1
+          --field stored_seed_limit=16 --field full_width_stored_seed_limit=4 --field stored_seed_selection=sha256-rank-v1
           --field oracle_instrumentation=false
           --field cargo_fuzz=${{ env.CARGO_FUZZ_VERSION }} --field rustflags="$RUSTFLAGS" --field exit=0
           --field check=true --field targets=encode_all,decode_all,encode_full_width,encode_radix_full_width,check_all,decode_full_width --digest dictionary=fuzz/base58.dict

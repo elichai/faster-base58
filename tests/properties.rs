@@ -193,13 +193,15 @@ fn tuned_backends_match_bs58() {
             }
         }
         // min=0 sends even empty/all-zero input directly to the matrix conversion.
-        for min in [0, 1, usize::MAX] {
-            let mut out = vec![0; want.len()];
-            assert_eq!(
-                internals::encode_matrix_with(&data, &mut out, min),
-                Ok(want.len())
-            );
-            assert_eq!(out, want);
+        if support::significant_bytes(&data) <= internals::MATRIX_ENCODE_MAX_BYTES {
+            for min in [0, 1, usize::MAX] {
+                let mut out = vec![0; want.len()];
+                assert_eq!(
+                    internals::encode_matrix_with(&data, &mut out, min),
+                    Ok(want.len())
+                );
+                assert_eq!(out, want);
+            }
         }
         let text = std::str::from_utf8(&want).unwrap();
         for cached in [false, true] {
@@ -229,4 +231,10 @@ fn tuning_preconditions_reject_invalid_values() {
             std::panic::catch_unwind(|| encode(&[], &mut [], 0, leaf, leaves)).unwrap_err();
         }
     }
+    std::panic::catch_unwind(|| {
+        let data = vec![1; internals::MATRIX_ENCODE_MAX_BYTES + 1];
+        let mut out = vec![0; faster_base58::Base58::bitcoin().max_encoded_len(data.len())];
+        let _ = internals::encode_matrix_with(&data, &mut out, 0);
+    })
+    .unwrap_err();
 }

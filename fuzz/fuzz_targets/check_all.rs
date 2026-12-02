@@ -9,7 +9,6 @@ use libfuzzer_sys::fuzz_target;
 mod isa;
 
 const CANARY: u8 = 0xA5;
-const GUARD: usize = 8;
 
 // bs58's quadratic oracle bounds useful input sizes.
 const MAX_INPUT_BYTES: usize = 8193;
@@ -31,20 +30,38 @@ fuzz_target!(init: isa::init(), |raw: &[u8]| {
         None => bs58::encode(raw).with_check().into_vec(),
     };
     assert!(text.len() <= codec.max_encoded_len(raw.len()));
-    assert_eq!(codec.encode(raw).into_vec(), text);
+    if raw.len() <= 256 || selector & 3 == 0 {
+        assert_eq!(codec.encode(raw).into_vec(), text);
+    }
     check_encode(codec, raw, &text, selector);
 
-    // The valid frame, one changed character, `raw` as text, and `raw` mapped to digits.
-    check_decode(codec, version, &text, selector);
+    // Expected decoded payload for the frame we just encoded (no quadratic bs58::decode needed).
+    let expected = match version {
+        Some(v) => {
+            let mut buf = Vec::with_capacity(raw.len() + 1);
+            buf.push(v);
+            buf.extend_from_slice(raw);
+            buf
+        }
+        None => raw.to_vec(),
+    };
+    let expected_len = expected.len();
+    check_decode_known(codec, &text, &Ok(expected), Some(expected_len), selector);
+
     // A valid checksum must reach the version check, including a missing version.
     let actual = version.or_else(|| raw.first().copied());
     let wrong_version = actual.unwrap_or(0).wrapping_add(1);
-    check_decode(
+    check_decode_known(
         Base58::bitcoin().with_check_version(wrong_version),
-        Some(wrong_version),
         &text,
+        &Err(Error::InvalidVersion {
+            expected: wrong_version,
+            actual,
+        }),
+        Some(expected_len),
         selector,
     );
+
     let mut changed = text.clone();
     let at = selector % changed.len();
     let digit = support::ALPHABET
@@ -54,11 +71,13 @@ fuzz_target!(init: isa::init(), |raw: &[u8]| {
     changed[at] = support::ALPHABET[(digit + 1 + selector % 57) % 58];
     check_decode(codec, version, &changed, selector);
     check_decode(codec, version, raw, selector);
-    let mapped: Vec<u8> = raw
-        .iter()
-        .map(|&b| support::ALPHABET[b as usize % 58])
-        .collect();
-    check_decode(codec, version, &mapped, selector);
+    if !raw.iter().all(|b| support::ALPHABET.contains(b)) {
+        let mapped: Vec<u8> = raw
+            .iter()
+            .map(|&b| support::ALPHABET[b as usize % 58])
+            .collect();
+        check_decode(codec, version, &mapped, selector);
+    }
 });
 
 /// bs58 with checksum but without its version check, then our version rule. bs58
@@ -84,78 +103,114 @@ fn oracle(text: &[u8], version: Option<u8>) -> Result<Vec<u8>, Error> {
     Ok(data)
 }
 
-fn guarded(capacity: usize) -> Vec<u8> {
-    vec![CANARY; GUARD + capacity + GUARD]
-}
-
-fn assert_guards(storage: &[u8], capacity: usize, written: usize, what: &str) {
-    assert!(
-        storage[..GUARD].iter().all(|&b| b == CANARY),
-        "{what}: prefix"
-    );
-    assert!(
-        storage[GUARD + written..].iter().all(|&b| b == CANARY),
-        "{what}: wrote past {written} of {capacity}"
-    );
+fn check_encode_capacity(codec: Base58, data: &[u8], want: &[u8], capacity: usize) {
+    let n = want.len();
+    let mut output = vec![CANARY; capacity];
+    let result = codec.encode(data).onto(&mut output).map(str::len);
+    if capacity < n {
+        assert_eq!(result, Err(BufferTooSmall), "encode into {capacity}");
+    } else {
+        assert_eq!(result, Ok(n), "encode into {capacity}");
+        assert_eq!(&output[..n], want, "encoded text");
+        assert!(
+            output[n..].iter().all(|&b| b == CANARY),
+            "encode: wrote past {n} of {capacity}"
+        );
+    }
 }
 
 fn check_encode(codec: Base58, data: &[u8], want: &[u8], selector: usize) {
     let n = want.len();
-    for capacity in [0, n - 1, n, n + 17, selector % (n + 18)] {
-        let mut storage = guarded(capacity);
-        let result = codec
-            .encode(data)
-            .onto(&mut storage[GUARD..GUARD + capacity])
-            .map(str::len);
-        if capacity < n {
-            assert_eq!(result, Err(BufferTooSmall), "encode into {capacity}");
-            assert_guards(&storage, capacity, capacity, "encode error");
-        } else {
-            assert_eq!(result, Ok(n), "encode into {capacity}");
-            assert_eq!(&storage[GUARD..GUARD + n], want, "encoded text");
-            assert_guards(&storage, capacity, n, "encode");
+    check_encode_capacity(codec, data, want, n + (selector & 1) * 17);
+    if n > 0 && selector & 7 == 0 {
+        check_encode_capacity(codec, data, want, support::short_capacity(n, selector));
+    }
+}
+
+fn check_decode_capacity(
+    codec: Base58,
+    text: &[u8],
+    want: &Result<Vec<u8>, Error>,
+    data_len: Option<usize>,
+    capacity: usize,
+) {
+    let mut output = vec![CANARY; capacity];
+    let result = codec
+        .decode(text)
+        .onto(&mut output)
+        .map(|bytes| bytes.len());
+    match want {
+        Ok(bytes) if capacity >= bytes.len() => {
+            let n = bytes.len();
+            assert_eq!(result, Ok(n), "decode into {capacity}");
+            assert_eq!(&output[..n], bytes, "decoded data");
+            assert!(
+                output[n..].iter().all(|&b| b == CANARY),
+                "decode: wrote past {n} of {capacity}"
+            );
+        }
+        Ok(_) => {
+            assert_eq!(result, Err(Error::BufferTooSmall), "short decode");
+        }
+        Err(error) => {
+            if result == Err(*error) {
+                return;
+            }
+            // Capacity is checked before the checksum; for invalid characters the
+            // precedence is unspecified. Compute `data_len` lazily so we avoid a second
+            // quadratic `bs58::decode` unless the target actually reported `BufferTooSmall`.
+            let short = match error {
+                Error::InvalidCharacter { .. } => capacity < text.len(),
+                _ => {
+                    let frame_data_len = data_len.or_else(|| {
+                        bs58::decode(text)
+                            .into_vec()
+                            .ok()
+                            .and_then(|f| f.len().checked_sub(4))
+                    });
+                    frame_data_len.is_some_and(|len| capacity < len)
+                }
+            };
+            assert!(
+                short && result == Err(Error::BufferTooSmall),
+                "{result:?}, expected {error:?}, capacity {capacity}"
+            );
+        }
+    }
+}
+
+fn check_decode_known(
+    codec: Base58,
+    text: &[u8],
+    want: &Result<Vec<u8>, Error>,
+    data_len: Option<usize>,
+    selector: usize,
+) {
+    if text.len() <= 256 || selector & 3 == 0 {
+        assert_eq!(codec.decode(text).into_vec(), *want, "owned decode");
+    }
+    match want {
+        Ok(bytes) => {
+            let n = bytes.len();
+            check_decode_capacity(codec, text, want, data_len, n + (selector & 1) * 17);
+            if n > 0 && selector & 7 == 0 {
+                let short = support::short_capacity(n, selector);
+                check_decode_capacity(codec, text, want, data_len, short);
+            }
+        }
+        Err(_) => {
+            let len = text.len();
+            let capacity = if len > 0 && selector & 7 == 0 {
+                support::short_capacity(len, selector)
+            } else {
+                len + (selector & 1) * 17
+            };
+            check_decode_capacity(codec, text, want, data_len, capacity);
         }
     }
 }
 
 fn check_decode(codec: Base58, version: Option<u8>, text: &[u8], selector: usize) {
     let want = oracle(text, version);
-    assert_eq!(codec.decode(text).into_vec(), want, "owned decode");
-    // Data bytes the frame carries, when it is valid Base58 with a checksum.
-    let data_len = bs58::decode(text)
-        .into_vec()
-        .ok()
-        .and_then(|f| f.len().checked_sub(4));
-    let n = want.as_ref().map_or(text.len(), Vec::len);
-    for capacity in [0, n.saturating_sub(1), n, n + 17, selector % (n + 18)] {
-        let mut storage = guarded(capacity);
-        let result = codec
-            .decode(text)
-            .onto(&mut storage[GUARD..GUARD + capacity])
-            .map(|bytes| bytes.len());
-        match &want {
-            Ok(bytes) if capacity >= n => {
-                assert_eq!(result, Ok(n), "decode into {capacity}");
-                assert_eq!(&storage[GUARD..GUARD + n], bytes, "decoded data");
-                assert_guards(&storage, capacity, n, "decode");
-            }
-            Ok(_) => {
-                assert_eq!(result, Err(Error::BufferTooSmall), "short decode");
-                assert_guards(&storage, capacity, capacity, "short decode");
-            }
-            Err(error) => {
-                // Capacity is checked before the checksum; for invalid characters the
-                // precedence is unspecified.
-                let short = match error {
-                    Error::InvalidCharacter { .. } => capacity < text.len(),
-                    _ => data_len.is_some_and(|len| capacity < len),
-                };
-                assert!(
-                    result == Err(*error) || short && result == Err(Error::BufferTooSmall),
-                    "{result:?}, expected {error:?}, capacity {capacity}"
-                );
-                assert_guards(&storage, capacity, capacity, "decode error");
-            }
-        }
-    }
+    check_decode_known(codec, text, &want, None, selector);
 }

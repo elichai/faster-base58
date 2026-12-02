@@ -14,9 +14,15 @@ matrix. Profile data is never merged across those configurations.
 
 The branch holds a coverage-selected corpus, not every input that a campaign
 found. Nightly fuzzing writes artifacts only; its campaigns check debug
-assertions and overflow, and the cache rows add libFuzzer's value profile.
-Campaigns start from all deterministic seeds plus at most 16 stored inputs per
-target. Selection ranks SHA-256 hashes of the run ID, target and content digest,
+assertions and overflow, and the cache rows add libFuzzer's value profile on the
+raw-payload targets (`encode_all`, `decode_all`, `check_all`). The structured
+full-width targets omit compare tracing (`--no-trace-compares`) and
+`-use_value_profile=1` because compare hooks inside expanded periodic/SplitMix64
+arithmetic loops add 5–7× overhead without guiding payload mutations, while
+libFuzzer's 8-bit edge counters stay enabled. Campaigns start from all
+deterministic seeds plus at most 16 stored inputs per general target and at most
+4 per full-width target. Selection ranks SHA-256 hashes of the run ID, target and
+content digest,
 so it is reproducible and varies with the run ID. Loading the entire store
 can exhaust the nightly job timeout before mutation: libFuzzer checks
 `max_total_time` only after initial corpus loading. Every campaign must report

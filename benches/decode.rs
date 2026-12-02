@@ -71,7 +71,7 @@ const DECODERS: &[(&str, DecodeFn, usize)] = &[
         |s, out| malachite::decode_malachite(s, out).unwrap(),
         usize::MAX,
     ),
-    // Above 5632 characters (about 4 KiB) these call `decode`.
+    // Supported through `MATRIX_DECODE_MAX_CHARS` (5,632) significant characters.
     (
         "matrix",
         |s, out| faster_base58::internals::decode_matrix(s, out).unwrap(),
@@ -84,8 +84,8 @@ const DECODERS: &[(&str, DecodeFn, usize)] = &[
     ),
 ];
 
-/// The matrix decoders only call `decode` above 4 KiB; time that once.
-const MATRIX_MAX: usize = 32 * 1024;
+/// Largest decoded size whose Base58 encoding fits in `MATRIX_DECODE_MAX_CHARS` (5,632).
+const MATRIX_MAX: usize = 4096;
 
 /// Quadratic decoders take seconds per iteration above this decoded size.
 const QUADRATIC_MAX: usize = 32 * 1024;

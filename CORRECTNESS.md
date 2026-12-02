@@ -192,20 +192,24 @@ thresholds on the IFMA host; large boundary replay, MSan and Miri do exercise NT
 256 KiB / 1 MiB values, reaching owned large twiddles. Arbitrary large values
 remain outside this structured domain.
 
-The optional `encode_full_width` target expands every raw mutation into a
-65,537-byte value with its first bit set. It checks encoding and
-generated-text decoding against independent oracles. The pinned-source geometry
-audit places those values above the native NTT thresholds. Its default-policy
-native careful-ASan stage is **unverified**. It uses the Malachite oracle and
-skips the quadratic hooks, as above. This structured domain does not include every
-value at that width.
+The optional `encode_full_width` target expands `&raw[1..]` into 65,537
+significant bytes with the first significant bit set (optionally prepending 1,024
+leading zero bytes via `raw[0]` bit 7). It selects one eligible encoder and one
+eligible decoder from `raw[0]` bits 0..6 and checks round-trip conversion against
+independent oracles. The pinned-source geometry audit places those values above
+the native NTT thresholds. Its default-policy native careful-ASan stage is
+**unverified**. It uses the Malachite oracle and skips out-of-domain backends.
+This structured domain does not include every value at that width.
 
-The structured expander retains periodic cases and adds deterministic pseudorandom
-tails, seeded from and overlaid with the raw input. This broadens the data shapes
-without claiming full entropy or exhaustive large-value coverage.
+The structured expander uses `raw[0]` as a dedicated control byte and `&raw[1..]`
+as the payload seed, retaining periodic cases and deterministic SplitMix64
+pseudorandom tails. This broadens the data shapes without claiming full entropy or
+exhaustive large-value coverage.
 `decode_full_width` checks 128 KiB and 2 MiB of text, including quarter-width
-leading-zero runs, against the independent Malachite and residue oracles. It
-skips quadratic kernels and checks malformed raw bytes separately. `decode_all`
+leading-zero runs, against the independent Malachite and residue oracles across
+the $O(n \log n)$ decoders eligible at that width (`auto`, `ntt`, `ntt-cached`,
+`ntt-portable`, `malachite`), selecting the backend from `raw[0]` bits 0..5 and
+checking malformed raw bytes separately. `decode_all`
 also checks fixed-capacity `into_array` results on bounded prefixes.
 
 Direct arithmetic tests cover the all-ones zero representative, the CRT second
@@ -220,8 +224,9 @@ nightly corpus targets require
 a positive post-initialization mutation-attempt count from libFuzzer's corpus
 statistics. Keep bounded mutation campaigns separate from large boundary replay.
 Nightly corpus campaigns use all deterministic seeds and at most 16 stored inputs
-per target, selected reproducibly by run ID. The complete stored corpus remains
-in the coverage replay, merge and candidate replay checks.
+per general target (at most 4 per full-width target), selected reproducibly by run
+ID. The complete stored corpus remains in the coverage replay, merge and candidate
+replay checks.
 
 The shared corpus on the `fuzz-corpus` branch is minimized by libFuzzer merge
 in each of the four generic-CPU replay builds without ASan, then combined

@@ -104,20 +104,27 @@ def stage(incoming, corpus, max_bytes=MAX_BYTES):
     return added
 
 
-def sample(incoming, corpus, *, limit, seed):
-    """Copy at most limit stored inputs per target to a fresh mutation corpus."""
+def sample(incoming, corpus, *, limit, seed, target_limits=None):
+    """Copy at most limit (or per-target override) stored inputs per target to a fresh mutation corpus."""
     if limit <= 0:
         raise ValueError("sample limit must be positive")
+    overrides = dict(target_limits or {})
+    for target, target_limit in overrides.items():
+        if target not in TARGETS:
+            raise ValueError(f"unsupported corpus target: {target}")
+        if target_limit <= 0:
+            raise ValueError(f"sample limit must be positive: {target}={target_limit}")
     validate(incoming)
     corpus.mkdir(parents=True)
     counts = dict.fromkeys(TARGETS, 0)
     for target in TARGETS:
         (corpus / target).mkdir()
     for directory in _target_directories(incoming):
+        target_limit = overrides.get(directory.name, limit)
         # Hash ranking makes selection reproducible and rotates it with the run ID.
         inputs = sorted(directory.iterdir(), key=lambda path:
                         digest(f"{seed}/{directory.name}/{path.name}".encode()))
-        for path in inputs[:limit]:
+        for path in inputs[:target_limit]:
             shutil.copyfile(path, corpus / directory.name / path.name)
             counts[directory.name] += 1
     return counts
@@ -161,6 +168,9 @@ def main():
     sample_parser.add_argument("incoming", type=Path)
     sample_parser.add_argument("corpus", type=Path)
     sample_parser.add_argument("--limit", type=int, required=True)
+    sample_parser.add_argument("--target-limit", action="append", default=[],
+                               metavar="TARGET=N",
+                               help="override --limit for one target")
     sample_parser.add_argument("--seed", required=True)
     replace_parser = commands.add_parser("replace", help="replace a corpus with the union of inputs")
     replace_parser.add_argument("incoming", type=Path, nargs="+")
@@ -173,7 +183,14 @@ def main():
     if args.command == "stage":
         print(json.dumps(stage(args.incoming, args.corpus), sort_keys=True))
     elif args.command == "sample":
-        print(json.dumps(sample(args.incoming, args.corpus, limit=args.limit, seed=args.seed),
+        target_limits = {}
+        for item in args.target_limit:
+            target, sep, value = item.partition("=")
+            if not sep:
+                raise ValueError(f"invalid --target-limit: {item}")
+            target_limits[target] = int(value)
+        print(json.dumps(sample(args.incoming, args.corpus, limit=args.limit,
+                                seed=args.seed, target_limits=target_limits),
                          sort_keys=True))
     elif args.command == "replace":
         counts = replace(args.incoming, args.corpus, exclude=args.exclude)

@@ -166,5 +166,5 @@ fuzz_target!(init: isa::init(), |data: &[u8]| {
         return;
     }
     let selector = support::scalar::selector(data);
-    support::check_round_trip(data, selector);
+    support::fuzz_round_trip(data, selector);
 });

@@ -7,16 +7,21 @@ calls nothing from this crate. `bs58` is quadratic and takes seconds per 64 KiB
 input. A property test checks that the two oracles agree on both sides of the
 switch. A [linear-time residue check](../tests/support/residue.rs) confirms each
 successful oracle result: equal zero prefixes and equal values modulo three
-fixed 61-bit primes. They check empty inputs, leading zeros, exact/short/oversized output
-slices, result suffixes, and canaries around each slice. Results longer than 8,193
-bytes or characters check exact or oversized slices, alternating by input, since
-each costs a whole conversion. The quadratic `batched` and `no-alloc` hooks run only
-on inputs up to 8,193 bytes or characters; unit tests check them at 200,001 bytes
-and 300,001 characters. Decoding checks the first
+fixed 61-bit primes. Each backend runs only inside its explicit significant-length
+domain: `matrix` and `matrix-portable` are bounded by their table limits (8,192
+bytes / 5,632 characters) without delegating upward, `batched` and `no-alloc` run
+up to 8,193 bytes or characters (unit tests check them at 200,001 bytes and
+300,001 characters), `dc` (Karatsuba) runs up to 65,537 bytes / 89,502 characters,
+and larger backends skip redundant small-input batched fallbacks. Fuzz callbacks
+allocate exact-sized output buffers (leaving ASan heap redzones exposed at both
+ends), run one full conversion per eligible backend (alternating exact and +17
+slack with untouched-tail canaries), and sample short-buffer checks (`0`, `n - 1`,
+or a prefix) on a subset of inputs. Exhaustive multi-capacity checks remain in the
+unit and property suites. Decoding checks the first
 invalid byte index. The public decoder takes raw bytes, so decode also passes the
 fuzz input unchanged, including invalid UTF-8. The backend hooks take `&str`, so
 they see malformed UTF-8 only after lossy conversion. The encode targets then
-decode the expected text with every decoder and expect the original input, so
+decode the expected text with every eligible decoder and expect the original input, so
 they need no decode oracle.
 
 The forced `radix` and `radix-portable` encoders bypass production CPU and size
@@ -28,9 +33,10 @@ The `radix_boundaries` tests cover public dispatch and the 16 MiB boundary.
 `check_all` (feature `check`) compares Base58Check encoding and decoding with
 bs58, with and without a version byte selected from the input. It encodes the
 input as a payload, then decodes that frame, the frame with one changed character,
-the raw input and the input mapped to digits. Each case checks exact, short and
-oversized output slices, untouched tails and canaries; capacity errors may precede
-checksum errors only when the data does not fit. The oracle takes bs58's checksum
+the raw input and the input mapped to digits. Each case allocates exact-sized
+output slices (with untouched-tail canaries on oversized buffers), runs one valid
+conversion (exact or +17 slack), and samples short-buffer checks; capacity errors
+may precede checksum errors only when the data does not fit. The oracle takes bs58's checksum
 result and applies the version rule itself: bs58 0.5.1 compares the version with the
 first checksum byte when the data is empty, while this crate reports a missing
 version. Inputs are capped at 8,193 bytes for the quadratic oracle.
@@ -45,33 +51,42 @@ so zero subtrees and sparse carry paths do not depend on random mutations.
 runs of `1`, so that zero leaves and subtrees of the division tree are covered from
 the start.
 
-`encode_radix_full_width` expands each raw input to 256 KiB or 1 MiB, selected
-by its first byte's high bit, then sets the expanded first byte's high bit.
-Each callback selects automatic, forced radix or portable radix
-encoding and checks it against Malachite's independent integer conversion, with
-an exact/oversized buffer and occasional short-buffer checks. Every callback
-performs a full conversion; native/portable seeds initialize both forced hooks.
-Avoiding the quadratic bs58 oracle makes large mutations practical.
-Shrinking cannot avoid the cached production route on NEON; 1 MiB cases also
-reach owned twiddles above log18. The `full-width` feature enables it; the optional
-manual Verification fuzz dispatch runs 180-second careful ASan campaigns for default/cache and
-requires actual mutations. This structured
-input domain excludes leading zeros and does not cover every value at either width.
+`encode_radix_full_width` expands `&raw[1..]` to 256 KiB or 1 MiB of significant
+bytes, selected by `raw[0]` bit 7, sets the first significant byte's high bit, and
+prepends 1,024 leading zero bytes when bit 5 is set. Bits 0..5 select automatic,
+forced radix or portable radix encoding and check it against Malachite's
+independent integer conversion, with an exact/oversized buffer and occasional
+short-buffer checks. Every callback performs a full conversion; native/portable
+seeds initialize both forced hooks. Avoiding the quadratic bs58 oracle makes large
+mutations practical. Shrinking cannot avoid the cached production route on NEON;
+1 MiB cases also reach owned twiddles above log18. The `full-width` feature
+enables it; the optional manual Verification fuzz dispatch runs 180-second careful
+ASan campaigns for default/cache and requires actual mutations. This structured
+input domain does not cover every value at either width.
 
-The three full-width targets share a deterministic expander. One-byte inputs and
-multi-byte inputs with bit 6 clear repeat their raw pattern. Other multi-byte
-inputs seed a SplitMix64 stream from all raw bytes, then overlay the raw bytes at
-the start. Both modes remain in the seeds. This adds nonperiodic large values;
-it does not add entropy to the seed or cover every value at the expanded width.
+The three full-width targets share a deterministic expander where `raw[0]` is a
+dedicated control byte and `&raw[1..]` is the payload seed, so mutating payload
+bytes stays on the same width, mode and backend. With bit 6 clear, the payload
+pattern repeats (defaulting to `0xA5` when empty). With bit 6 set, the payload
+seeds a SplitMix64 stream and overlays the start of the output. Both modes remain
+in the seeds. This adds nonperiodic large values; it does not add entropy to the
+seed or cover every value at the expanded width. In `encode_full_width`, bits 0..3
+select one eligible encoder and bits 3..6 select one eligible decoder at 65,537
+significant bytes, while bit 7 prepends 1,024 leading zero bytes. Because
+periodic/SplitMix64 expansion prevents compare-tracing hooks inside large
+arithmetic loops from guiding raw-byte mutations, the three full-width targets run
+with `--no-trace-compares` and without `-use_value_profile=1`, keeping libFuzzer's
+8-bit edge counters, ASan, debug assertions and overflow checks.
 
 `decode_full_width` maps the expansion to valid Base58 at 128 KiB or 2 MiB of
-text, selected by bit 7. Bit 5 adds a quarter-width run of leading `1`s; the
-remaining suffix starts with `z`, so shrinking cannot avoid a large conversion.
-Each callback selects one subquadratic decoder and compares it with Malachite's
-independent conversion and the residue check, using the shared capacity and
-canary checks. It then inserts an invalid ASCII or non-UTF-8 byte and checks the
-public decoder's first-invalid offset. These targets use the `full-width`
-feature and an 8,193-byte raw mutation cap.
+text, selected by `raw[0]` bit 7. Bit 5 adds a quarter-width run of leading `1`s;
+the remaining suffix starts with `z`, so shrinking cannot avoid a large conversion.
+Bits 0..5 select one backend from the decoders eligible at that significant length
+(`auto`, `ntt`, `ntt-cached`, `ntt-portable`, `malachite`), comparing it with
+Malachite's independent conversion and the residue check using one full conversion
+and sampled short-buffer checks. It then inserts an invalid ASCII or non-UTF-8 byte
+and checks the public decoder's first-invalid offset. These targets use the
+`full-width` feature and an 8,193-byte raw mutation cap.
 
 `encode_all` accepts up to 65,537 bytes: one byte past 64 KiB. Full-width inputs
 cross from 8,192 to 8,193 `u64` limbs. `decode_all` derives its raw-input budget from

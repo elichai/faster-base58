@@ -675,21 +675,21 @@ jobs:
           rustc +${{ env.RUST_NIGHTLY }} --edition=2024 --test fuzz/full_width.rs -o "$RUNNER_TEMP/base58-full-width-tests"
           "$RUNNER_TEMP/base58-full-width-tests"
           mkdir -p fuzz/artifacts/encode_full_width
-          cargo +${{ env.RUST_NIGHTLY }} fuzz run --verbose --careful --sanitizer address --no-default-features --features full-width${{ matrix.label == 'cache' && ',cache' || '' }} encode_full_width fuzz/corpus/encode_full_width -- -max_len=8193 -len_control=0 -max_total_time=180 -print_corpus_stats=1 -print_final_stats=1 -seed=1 -timeout=120 -rss_limit_mb=4096 2>&1 | tee fuzz/artifacts/encode_full_width/campaign.log
+          cargo +${{ env.RUST_NIGHTLY }} fuzz run --verbose --careful --sanitizer address --no-trace-compares --no-default-features --features full-width${{ matrix.label == 'cache' && ',cache' || '' }} encode_full_width fuzz/corpus/encode_full_width -- -max_len=8193 -len_control=0 -max_total_time=180 -print_corpus_stats=1 -print_final_stats=1 -seed=1 -timeout=120 -rss_limit_mb=4096 2>&1 | tee fuzz/artifacts/encode_full_width/campaign.log
           python3 fuzz/check_mutations.py fuzz/artifacts/encode_full_width/campaign.log > fuzz/artifacts/encode_full_width/mutation-stats.json
       - name: Full-width radix mutations with independent Malachite oracle
         if: matrix.sanitizer == 'address' && (matrix.label == 'default' || matrix.label == 'cache')
         run: |
           set -e -o pipefail
           mkdir -p fuzz/artifacts/encode_radix_full_width
-          cargo +${{ env.RUST_NIGHTLY }} fuzz run --verbose --careful --sanitizer address --no-default-features --features full-width${{ matrix.label == 'cache' && ',cache' || '' }} encode_radix_full_width fuzz/corpus/encode_radix_full_width -- -max_len=8193 -len_control=0 -max_total_time=180 -print_corpus_stats=1 -print_final_stats=1 -seed=1 -timeout=120 -rss_limit_mb=4096 2>&1 | tee fuzz/artifacts/encode_radix_full_width/campaign.log
+          cargo +${{ env.RUST_NIGHTLY }} fuzz run --verbose --careful --sanitizer address --no-trace-compares --no-default-features --features full-width${{ matrix.label == 'cache' && ',cache' || '' }} encode_radix_full_width fuzz/corpus/encode_radix_full_width -- -max_len=8193 -len_control=0 -max_total_time=180 -print_corpus_stats=1 -print_final_stats=1 -seed=1 -timeout=120 -rss_limit_mb=4096 2>&1 | tee fuzz/artifacts/encode_radix_full_width/campaign.log
           python3 fuzz/check_mutations.py fuzz/artifacts/encode_radix_full_width/campaign.log > fuzz/artifacts/encode_radix_full_width/mutation-stats.json
       - name: Full-width decode mutations with independent Malachite oracle
         if: matrix.sanitizer == 'address' && (matrix.label == 'default' || matrix.label == 'cache')
         run: |
           set -e -o pipefail
           mkdir -p fuzz/artifacts/decode_full_width
-          cargo +${{ env.RUST_NIGHTLY }} fuzz run --verbose --careful --sanitizer address --no-default-features --features full-width${{ matrix.label == 'cache' && ',cache' || '' }} decode_full_width fuzz/corpus/decode_full_width -- -max_len=8193 -len_control=0 -max_total_time=180 -print_corpus_stats=1 -print_final_stats=1 -seed=1 -timeout=120 -rss_limit_mb=4096 2>&1 | tee fuzz/artifacts/decode_full_width/campaign.log
+          cargo +${{ env.RUST_NIGHTLY }} fuzz run --verbose --careful --sanitizer address --no-trace-compares --no-default-features --features full-width${{ matrix.label == 'cache' && ',cache' || '' }} decode_full_width fuzz/corpus/decode_full_width -- -max_len=8193 -len_control=0 -max_total_time=180 -print_corpus_stats=1 -print_final_stats=1 -seed=1 -timeout=120 -rss_limit_mb=4096 2>&1 | tee fuzz/artifacts/decode_full_width/campaign.log
           python3 fuzz/check_mutations.py fuzz/artifacts/decode_full_width/campaign.log > fuzz/artifacts/decode_full_width/mutation-stats.json
       - name: Retain corpus and failures
         if: always()

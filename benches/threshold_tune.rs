@@ -117,6 +117,9 @@ fn decode_mode() {
         let mut out = vec![0u8; size];
         let mut arms: Vec<Arm> = Vec::new();
         for (name, f) in backends {
+            if name == "matrix" && text.len() > faster_base58::internals::MATRIX_DECODE_MAX_CHARS {
+                continue;
+            }
             assert_eq!(f(&text, &mut out).unwrap(), size, "{name} at {size} bytes");
             assert_eq!(out, data, "{name} at {size} bytes");
             let (text, mut out) = (text.as_str(), vec![0u8; size]);
@@ -146,6 +149,9 @@ fn encode_mode() {
         ];
         let mut arms: Vec<Arm> = Vec::new();
         for (name, f) in backends {
+            if name == "matrix" && size > faster_base58::internals::MATRIX_ENCODE_MAX_BYTES {
+                continue;
+            }
             let mut out = vec![0u8; cap];
             let got = f(&data, &mut out).unwrap();
             assert_eq!(out[..got], want[..], "{name} at {size} bytes");

@@ -64,22 +64,52 @@ fuzz_target!(init: isa::init(), |data: &[u8]| {
     }
     let selector = support::scalar::selector(data);
     check_decode_array_prefix(data, selector);
-    // The public decoder takes raw bytes; backend hooks take lossy `&str`.
-    support::check_decode_bytes(data, selector);
-    support::check_decode(&String::from_utf8_lossy(data), selector);
-    let mut valid: String = data
-        .iter()
-        .map(|&byte| support::ALPHABET[byte as usize % 58] as char)
-        .collect();
-    check_decode_array_prefix(valid.as_bytes(), selector);
-    support::check_decode(&valid, selector);
+    // The public decoder takes raw bytes; backend hooks take `&str`. Compute the oracle
+    // once for `data` when it is already valid UTF-8, instead of decoding it twice.
+    let raw_want = support::oracle_decode_bytes(data);
+    let public = |input: &[u8], output: &mut [u8]| {
+        faster_base58::Base58::bitcoin()
+            .decode(input)
+            .onto(output)
+            .map(|bytes| bytes.len())
+    };
+    support::fuzz_decoder("public-bytes", public, data, &raw_want, selector, 7);
+    if data.len() <= 256 || selector & 3 == 0 {
+        assert_eq!(
+            faster_base58::Base58::bitcoin().decode(data).into_vec(),
+            raw_want
+                .clone()
+                .map_err(|index| faster_base58::Error::InvalidCharacter { index })
+        );
+    }
+    match core::str::from_utf8(data) {
+        Ok(text) => support::fuzz_decode_as(text, &raw_want, selector),
+        Err(_) => support::fuzz_decode(&String::from_utf8_lossy(data), selector),
+    }
+
+    // If `data` was already all valid Base58 digits, `raw_want` is `Ok` and we already
+    // fuzzed every backend on it; otherwise map bytes into the alphabet so every input
+    // still exercises full valid conversions.
+    let mut valid = if raw_want.is_ok() {
+        String::from_utf8(data.to_vec()).unwrap()
+    } else {
+        let mapped: String = data
+            .iter()
+            .map(|&byte| support::ALPHABET[byte as usize % 58] as char)
+            .collect();
+        check_decode_array_prefix(mapped.as_bytes(), selector);
+        support::fuzz_decode(&mapped, selector);
+        mapped
+    };
+
     let at = selector % (valid.len() + 1);
     // Include multi-byte invalid characters. The expected error is a byte offset,
     // and the position can cover the complete input rather than only 0..255.
     let invalid = ['\0', '0', 'O', 'I', 'l', 'é', '中', '🦀'][selector % 8];
     valid.insert(at, invalid);
-    assert_eq!(support::oracle_decode(&valid), Err(at));
-    support::check_decode(&valid, selector);
+    // `valid` contained only valid ASCII Base58 characters before `insert`, so the first
+    // invalid byte is guaranteed to be `at` without re-running the oracle.
+    support::fuzz_decode_as(&valid, &Err(at), selector);
 });
 
 #[cfg(test)]

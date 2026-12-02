@@ -108,6 +108,8 @@ pub(crate) mod entry {
         decode_parts(&BEST, input, zeros, output)
     }
 
+    pub(crate) const MAX_INPUT: usize = MAX_CHARS;
+
     /// Not inlined: small inputs must not enter this 14 KiB stack frame. In the dispatcher it
     /// made cached 0-1 byte decodes 1.4-1.6x slower (Zen 5).
     #[inline(never)]
@@ -164,7 +166,9 @@ pub(crate) mod internals {
 
     pub(crate) const PANEL_PORTABLE: Panel = PORTABLE.panel;
 
-    /// General matrix decoding, with batched and Karatsuba fallbacks outside its useful range.
+    /// General matrix decoding, with a batched fallback below [`MATRIX_MIN`].
+    ///
+    /// Requires at most `MAX_CHARS` (5,632) significant characters after leading `'1'`s.
     ///
     /// # Errors
     /// Returns [`Error::InvalidCharacter`] for a byte outside the alphabet, or
@@ -191,13 +195,6 @@ pub(crate) mod internals {
         let (zeros, digits) = crate::common::split_zeros(input);
         let result = if digits.len() < min {
             crate::batched::decode_parts(input, digits, output)
-        } else if digits.len() > table::MAX_CHARS {
-            crate::dc::decode_parts::<crate::dc::HornerLeaf>(
-                digits,
-                zeros,
-                output,
-                &mut crate::dc::Karatsuba,
-            )
         } else {
             decode_parts(k, input, zeros, output)
         };
@@ -212,7 +209,8 @@ pub(crate) mod internals {
 
         pub use super::super::table::cache_memory as decode_matrix_cache_memory;
 
-        /// Force the general matrix kernel within its size limit, bypassing the small fallback.
+        /// Force the general matrix kernel within `MAX_CHARS` significant digits, bypassing
+        /// the small fallback.
         ///
         /// # Errors
         /// Returns [`Error::InvalidCharacter`] for a byte outside the alphabet, or
@@ -404,11 +402,12 @@ mod tests {
         entry::decode(b"2", 0, &mut [0; 1]).unwrap();
     }
 
-    /// Class boundaries and the dispatch threshold, each with its neighbours.
+    /// Class boundaries and the dispatch threshold, each with its neighbours up to `MAX_CHARS`.
     fn boundaries() -> impl Iterator<Item = usize> {
         [704, 1408, 2816, MAX_CHARS, MATRIX_MIN]
             .into_iter()
             .flat_map(|b| [b - 1, b, b + 1])
+            .filter(|&len| len <= MAX_CHARS)
     }
 
     fn check(s: &str) {
@@ -427,6 +426,12 @@ mod tests {
         for len in (1..=1500).chain(boundaries()).chain(random) {
             check(&random_string(&mut rng, len));
         }
+        // Production dispatch transitions cleanly past MAX_CHARS.
+        let past = random_string(&mut rng, MAX_CHARS + 1);
+        assert_eq!(
+            decode_vec(crate::decode, &past),
+            decode_vec(decode_batched, &past)
+        );
     }
 
     #[test]
@@ -591,6 +596,13 @@ mod tests {
             assert_eq!(exact, want, "{name}");
             assert_eq!(f(&s, &mut exact[1..]), Err(Error::BufferTooSmall), "{name}");
         }
+    }
+
+    #[test]
+    #[should_panic(expected = "too many digits for one matrix")]
+    fn decode_matrix_panics_above_max_chars() {
+        let s = "z".repeat(MAX_CHARS + 1);
+        let _ = decode_matrix(&s, &mut vec![0; s.len()]);
     }
 
     /// Leading '1's: inputs of at least `MATRIX_MIN` bytes, with digit counts around it.

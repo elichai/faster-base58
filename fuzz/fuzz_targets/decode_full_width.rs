@@ -10,27 +10,29 @@ use libfuzzer_sys::fuzz_target;
 mod isa;
 
 fuzz_target!(init: isa::init(), |raw: &[u8]| {
-    let mut text = full_width::decode_input(raw);
-    let selector = support::scalar::selector(raw);
+    let (control, mut text) = full_width::decode_input(raw);
+    let (_, payload) = full_width::split_control(raw);
+    let selector = support::scalar::selector(payload);
     let want = support::oracle_decode_bytes(&text);
-    // Quadratic kernels are already checked by the general targets. Each callback
-    // selects one subquadratic decoder and always performs a full conversion.
+    // Domain filtering automatically keeps only the O(n log n) decoders at 128 KiB / 2 MiB.
+    let sig = support::significant_chars(&text);
     let decoders: Vec<_> = support::DECODERS
         .iter()
-        .filter(|&&(name, _)| !matches!(name, "batched" | "no-alloc"))
+        .filter(|backend| backend.supports_fuzz(sig))
         .collect();
-    let &&(name, decode) = &decoders[selector % decoders.len()];
-    support::check_decoder(
-        name,
-        decode,
+    let backend = decoders[usize::from(control & 0x1F) % decoders.len()];
+    support::fuzz_decoder(
+        backend.name,
+        backend.run,
         core::str::from_utf8(&text).unwrap(),
         &want,
         selector,
+        15,
     );
 
     let at = selector % text.len();
     text[at] = [0, b'0', 0x80, 0xFF][selector % 4];
-    support::check_decoder(
+    support::fuzz_decoder(
         "public-invalid-bytes",
         |input: &[u8], output: &mut [u8]| {
             faster_base58::Base58::bitcoin()
@@ -41,5 +43,6 @@ fuzz_target!(init: isa::init(), |raw: &[u8]| {
         &text[..],
         &Err(at),
         selector,
+        15,
     );
 });
