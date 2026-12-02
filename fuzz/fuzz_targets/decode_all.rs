@@ -9,7 +9,7 @@ use libfuzzer_sys::fuzz_target;
 mod isa;
 
 // Match the encoded-length budget of encode_all: currently 89,502 raw bytes.
-// Lossy UTF-8 conversion and the inserted NUL may produce longer strings.
+// Inserted invalid bytes or multi-byte UTF-8 sequences can extend it by 1-4 bytes.
 #[cfg(not(test))]
 const MAX_INPUT_BYTES: usize = faster_base58::Base58::bitcoin().max_encoded_len(64 * 1024 + 1);
 
@@ -84,9 +84,10 @@ fuzz_target!(init: isa::init(), |data: &[u8]| {
         mapped
     };
 
-    let at = selector % (valid.len() + 1);
+    let at = (selector >> 4) % (valid.len() + 1);
     // Include raw invalid bytes (0x00, 0x80, 0xFF) and multi-byte UTF-8 sequences;
-    // the expected error is the byte offset `at`.
+    // the expected error is the byte offset `at`. Use disjoint selector bits so every
+    // invalid byte/sequence sees exact, slack, and short-buffer capacities.
     const INVALID: [&[u8]; 10] = [
         b"\x00",
         b"0",
@@ -99,9 +100,9 @@ fuzz_target!(init: isa::init(), |data: &[u8]| {
         "中".as_bytes(),
         "🦀".as_bytes(),
     ];
-    let bad = INVALID[selector % INVALID.len()];
+    let bad = INVALID[(selector >> 8) % INVALID.len()];
     valid.splice(at..at, bad.iter().copied());
-    support::fuzz_decode_as(&valid, &Err(at), selector);
+    support::fuzz_decode_as(&valid, &Err(at), selector.rotate_right(13));
 });
 
 #[cfg(test)]

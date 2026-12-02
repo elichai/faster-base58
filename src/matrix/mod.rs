@@ -108,6 +108,7 @@ pub(crate) mod entry {
         decode_parts(&BEST, input, zeros, output)
     }
 
+    #[cfg(any(test, feature = "__internals"))]
     pub(crate) const MAX_INPUT: usize = MAX_CHARS;
 
     /// Not inlined: small inputs must not enter this 14 KiB stack frame. In the dispatcher it

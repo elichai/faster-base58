@@ -19,6 +19,8 @@ fuzz_target!(init: isa::init(), |raw: &[u8]| {
     }
     let selector = support::scalar::selector(raw);
     let version = (selector & 1 == 1).then_some((selector >> 1) as u8);
+    // Keep capacity/sampling bits disjoint from bits 0..9 used by `version`.
+    let cap_selector = selector >> 9;
     let codec = match version {
         Some(v) => Base58::bitcoin().with_check_version(v),
         None => Base58::bitcoin().with_check(),
@@ -30,10 +32,10 @@ fuzz_target!(init: isa::init(), |raw: &[u8]| {
         None => bs58::encode(raw).with_check().into_vec(),
     };
     assert!(text.len() <= codec.max_encoded_len(raw.len()));
-    if raw.len() <= 256 || selector & 3 == 0 {
+    if raw.len() <= 256 || cap_selector & 3 == 0 {
         assert_eq!(codec.encode(raw).into_vec(), text);
     }
-    check_encode(codec, raw, &text, selector);
+    check_encode(codec, raw, &text, cap_selector);
 
     // Expected decoded payload for the frame we just encoded (no quadratic bs58::decode needed).
     let expected = match version {
@@ -46,7 +48,13 @@ fuzz_target!(init: isa::init(), |raw: &[u8]| {
         None => raw.to_vec(),
     };
     let expected_len = expected.len();
-    check_decode_known(codec, &text, &Ok(expected), Some(expected_len), selector);
+    check_decode_known(
+        codec,
+        &text,
+        &Ok(expected),
+        Some(expected_len),
+        cap_selector,
+    );
 
     // A valid checksum must reach the version check, including a missing version.
     let actual = version.or_else(|| raw.first().copied());
@@ -59,24 +67,24 @@ fuzz_target!(init: isa::init(), |raw: &[u8]| {
             actual,
         }),
         Some(expected_len),
-        selector,
+        cap_selector.rotate_right(3),
     );
 
     let mut changed = text.clone();
-    let at = selector % changed.len();
+    let at = cap_selector % changed.len();
     let digit = support::ALPHABET
         .iter()
         .position(|&c| c == changed[at])
         .unwrap();
-    changed[at] = support::ALPHABET[(digit + 1 + selector % 57) % 58];
-    check_decode(codec, version, &changed, selector);
-    check_decode(codec, version, raw, selector);
+    changed[at] = support::ALPHABET[(digit + 1 + (cap_selector >> 4) % 57) % 58];
+    check_decode(codec, version, &changed, cap_selector.rotate_right(5));
+    check_decode(codec, version, raw, cap_selector.rotate_right(7));
     if !raw.iter().all(|b| support::ALPHABET.contains(b)) {
         let mapped: Vec<u8> = raw
             .iter()
             .map(|&b| support::ALPHABET[b as usize % 58])
             .collect();
-        check_decode(codec, version, &mapped, selector);
+        check_decode(codec, version, &mapped, cap_selector.rotate_right(11));
     }
 });
 

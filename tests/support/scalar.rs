@@ -4,6 +4,17 @@
 
 pub const ALPHABET: &[u8; 58] = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
 
+/// O(1) alphabet lookup table (`0..58` for valid digits, `0xFF` otherwise).
+pub const DIGIT: [u8; 256] = {
+    let mut table = [0xFF; 256];
+    let mut i = 0;
+    while i < 58 {
+        table[ALPHABET[i] as usize] = i as u8;
+        i += 1;
+    }
+    table
+};
+
 pub fn encode(input: &[u8]) -> Option<Vec<u8>> {
     let zeros = input.iter().take_while(|&&byte| byte == 0).count();
     let significant = &input[zeros..];
@@ -26,10 +37,11 @@ pub fn encode(input: &[u8]) -> Option<Vec<u8>> {
 pub fn decode(input: &[u8]) -> Option<Result<Vec<u8>, usize>> {
     let mut value = Some(0u128);
     for (index, &byte) in input.iter().enumerate() {
-        let Some(digit) = ALPHABET.iter().position(|&candidate| candidate == byte) else {
+        let digit = DIGIT[usize::from(byte)];
+        if digit >= 58 {
             return Some(Err(index));
-        };
-        value = value.and_then(|n| n.checked_mul(58)?.checked_add(digit as u128));
+        }
+        value = value.and_then(|n| n.checked_mul(58)?.checked_add(u128::from(digit)));
     }
     // Still scan for invalid bytes after overflow: validation and numeric range
     // are separate properties, and error indices count bytes.
@@ -45,14 +57,22 @@ pub fn decode(input: &[u8]) -> Option<Result<Vec<u8>, usize>> {
     Some(Ok(result))
 }
 
-/// Deterministic fuzz control independent of pointer width. Long inputs can
-/// select positions after byte 255; their bytes remain conversion input too.
+/// Deterministic fuzz control independent of pointer width. Mixes length, prefix, and
+/// suffix with a non-cancelling hash so palindromic/constant inputs do not collapse to 0
+/// and long inputs still vary positions after byte 255.
 pub fn selector(input: &[u8]) -> usize {
-    input
-        .iter()
-        .take(4)
-        .chain(input.iter().rev().take(4))
-        .fold(0u32, |value, &byte| value.rotate_left(8) ^ byte as u32) as usize
+    let mut hash = 0x811c_9dc5u32 ^ (input.len() as u32);
+    hash = hash.wrapping_mul(0x0100_0193);
+    for &byte in input.iter().take(4).chain(input.iter().rev().take(4)) {
+        hash ^= u32::from(byte);
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    hash ^= hash >> 16;
+    hash = hash.wrapping_mul(0x85eb_ca6b);
+    hash ^= hash >> 13;
+    hash = hash.wrapping_mul(0xc2b2_ae35);
+    hash ^= hash >> 16;
+    hash as usize
 }
 
 #[cfg(test)]
@@ -86,9 +106,16 @@ mod tests {
     }
 
     #[test]
-    fn selector_can_inject_after_byte255() {
-        let mut input = vec![0; 1024];
-        input[1021] = 1;
-        assert_eq!(selector(&input) % (input.len() + 1), 256);
+    fn selector_varies_palindromes_and_late_bytes() {
+        let base = vec![0u8; 1024];
+        let mut late = base.clone();
+        late[1021] = 1;
+        assert_ne!(selector(&late), selector(&base));
+        assert_ne!(selector(&[b'z'; 64]), 0);
+        assert_ne!(selector(&[b'z'; 64]), selector(&[b'z'; 65]));
+        assert!(
+            (1020..1030).any(|len| selector(&vec![0u8; len]) % (len + 1) > 255),
+            "selector should reach positions after byte 255"
+        );
     }
 }

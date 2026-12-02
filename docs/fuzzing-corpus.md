@@ -68,8 +68,8 @@ on the branch. Pull requests cannot publish a corpus.
 
 Coverage reports exclude tests, fuzz harnesses, dependencies, and diagnostic
 helpers. In the [fuzz corpus workflow](../.github/workflows/fuzz-corpus.yml),
-`fuzz_coverage` runs four lanes per configuration (three solo encode lanes and
-one lane bundling `check_all`, `decode_all`, and `decode_full_width`). Each replays the seeds
+`fuzz_coverage` runs three lanes per configuration (two solo encode lanes and
+one lane bundling `check_all`, `decode_all`, `decode_full_width`, and `mul_all`). Each replays the seeds
 and the pinned corpus with ASan, without mutation, and exports LCOV, so the same
 replay checks correctness and measures coverage. The Malachite and bs58 oracles
 are built without coverage or debug instrumentation. In the

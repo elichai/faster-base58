@@ -65,6 +65,15 @@ for smoke_features in check check,cache; do
             "$smoke_seeds/check_all/pattern-28" \
             "$smoke_seeds/check_all/pattern-60" \
             "$smoke_seeds/check_all/pattern-8193"
+        replay mul_all \
+            "$smoke_seeds/mul_all/empty" \
+            "$smoke_seeds/mul_all/small" \
+            "$smoke_seeds/mul_all/square-max" \
+            "$smoke_seeds/mul_all/unbalanced" \
+            "$smoke_seeds/mul_all/split" \
+            "$smoke_seeds/mul_all/prepared-wrapped" \
+            "$smoke_seeds/mul_all/ifma-band" \
+            "$smoke_seeds/mul_all/ntt-large"
     done
 done
 

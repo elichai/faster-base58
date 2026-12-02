@@ -49,7 +49,7 @@ jobs:
       - run: sudo apt-get install -y libz3-4 libedit2 libffi8 libzstd1 zlib1g
       - uses: ./.github/actions/nightly-toolchain
       - uses: ./.github/actions/setup-clang23
-      - run: cargo install --locked cargo-fuzz --version ${{ env.CARGO_FUZZ_VERSION }}
+      - run: env -u RUSTC_WRAPPER cargo install --locked cargo-fuzz --version ${{ env.CARGO_FUZZ_VERSION }}
       - name: Replay AVX2 and SSE4.1 with both cache policies
         run: bash fuzz/smoke-isa.sh "${{ env.RUST_NIGHTLY }}"
       - name: Retain ISA smoke logs
@@ -226,7 +226,7 @@ jobs:
           components: rust-src
       - if: runner.os == 'Linux'
         uses: ./.github/actions/setup-clang23
-      - run: cargo install --locked cargo-fuzz --version ${{ env.CARGO_FUZZ_VERSION }}
+      - run: env -u RUSTC_WRAPPER cargo install --locked cargo-fuzz --version ${{ env.CARGO_FUZZ_VERSION }}
       - run: python3 fuzz/seed_corpus.py
       - run: python3 fuzz/corpus_store.py validate .fuzz-corpus/corpora
       - run: mkdir -p fuzz/logs
@@ -308,6 +308,7 @@ jobs:
       CARGO_INCREMENTAL: '0'
       CARGO_BUILD_JOBS: '2'
       RUSTFLAGS: -C target-cpu=${{ matrix.cpu }}
+      RUSTC_WRAPPER: ${{ github.workspace }}/fuzz/oracle_rustc.py
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Corpus inputs come from a mutable branch; do not expose an Actions cache token.
@@ -335,7 +336,7 @@ jobs:
           components: rust-src
       - if: runner.os == 'Linux'
         uses: ./.github/actions/setup-clang23
-      - run: cargo install --locked cargo-fuzz --version ${{ env.CARGO_FUZZ_VERSION }}
+      - run: env -u RUSTC_WRAPPER cargo install --locked cargo-fuzz --version ${{ env.CARGO_FUZZ_VERSION }}
       - run: mkdir -p fuzz/minimized fuzz/logs
       - run: cp -a fuzz/corpus/encode_all fuzz/corpus/decode_all fuzz/corpus/check_all fuzz/corpus/mul_all fuzz/corpus/encode_full_width fuzz/corpus/decode_full_width fuzz/minimized/
       # libFuzzer's merge keeps every input of its first directory.
@@ -383,6 +384,7 @@ jobs:
       CARGO_INCREMENTAL: '0'
       CARGO_BUILD_JOBS: '2'
       RUSTFLAGS: -C target-cpu=${{ matrix.cpu }}
+      RUSTC_WRAPPER: ${{ github.workspace }}/fuzz/oracle_rustc.py
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Candidate inputs derive from a mutable branch; do not expose an Actions cache token.
@@ -401,7 +403,7 @@ jobs:
           components: rust-src
       - if: runner.os == 'Linux'
         uses: ./.github/actions/setup-clang23
-      - run: cargo install --locked cargo-fuzz --version ${{ env.CARGO_FUZZ_VERSION }}
+      - run: env -u RUSTC_WRAPPER cargo install --locked cargo-fuzz --version ${{ env.CARGO_FUZZ_VERSION }}
       - run: cp -a fuzz/candidate/. fuzz/corpus/
       - run: cargo +${{ env.RUST_NIGHTLY }} fuzz run --verbose --sanitizer address --no-trace-compares --debug-assertions --no-default-features ${{ matrix.args }} encode_all -- -runs=0 -max_len=65537 -timeout=120 -rss_limit_mb=4096
       - run: cargo +${{ env.RUST_NIGHTLY }} fuzz run --verbose --sanitizer address --no-trace-compares --debug-assertions --no-default-features ${{ matrix.args }} decode_all -- -runs=0 -max_len=89502 -timeout=120 -rss_limit_mb=4096

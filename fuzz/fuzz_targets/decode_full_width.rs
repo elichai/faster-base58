@@ -23,7 +23,16 @@ fuzz_target!(init: isa::init(), |raw: &[u8]| {
     let backend = decoders[usize::from(control & 0x1F) % decoders.len()];
     support::fuzz_decoder(backend.name, backend.run, &text, &want, selector, 15);
 
-    let at = selector % text.len();
-    text[at] = [0, b'0', 0x80, 0xFF][selector % 4];
-    support::fuzz_decoder(backend.name, backend.run, &text, &Err(at), selector, 15);
+    // Keep invalid offset, invalid byte, and capacity sampling on independent bits so
+    // every invalid byte occurs at all SIMD lane alignments and with short buffers.
+    let at = selector.rotate_right(5) % text.len();
+    text[at] = [0, b'0', 0x80, 0xFF][(selector >> 21) & 3];
+    support::fuzz_decoder(
+        backend.name,
+        backend.run,
+        &text,
+        &Err(at),
+        selector.rotate_right(11),
+        15,
+    );
 });

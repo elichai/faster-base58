@@ -44,7 +44,7 @@ class SeedCorpusTests(unittest.TestCase):
             self.assertTrue(any(raw and raw[0] & 0x80 for raw in decode))
             self.assertTrue(any(raw and not raw[0] & 0x80 for raw in decode))
             for control in [*range(5), 0x20, *range(0x80, 0x85), 0xE0]:
-                self.assertIn(bytes([control, 1, 2]), decode)
+                self.assertIn(bytes([control, 1, control ^ 2]), decode)
             mul_seeds = {path.name for path in (root / "mul_all").iterdir()}
             self.assertTrue({"empty", "square-max", "unbalanced", "split", "ifma-band", "ntt-large"} <= mul_seeds)
             for width in [32, 64]:

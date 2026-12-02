@@ -622,6 +622,7 @@ jobs:
       CXXFLAGS: -fsanitize=${{ matrix.sanitizer }} -fno-omit-frame-pointer
       ASAN_OPTIONS: abort_on_error=1:detect_stack_use_after_return=1:detect_leaks=1
       LSAN_OPTIONS: exitcode=23
+      RUSTC_WRAPPER: ${{ github.workspace }}/fuzz/oracle_rustc.py
     strategy:
       fail-fast: false
       matrix:
@@ -641,7 +642,7 @@ jobs:
         with:
           components: rust-src
       - uses: ./.github/actions/setup-clang23
-      - run: cargo install --locked cargo-fuzz --version ${{ env.CARGO_FUZZ_VERSION }}
+      - run: env -u RUSTC_WRAPPER cargo install --locked cargo-fuzz --version ${{ env.CARGO_FUZZ_VERSION }}
       - run: |
           python3 fuzz/test_seed_corpus.py
           python3 fuzz/seed_corpus.py
@@ -657,7 +658,7 @@ jobs:
       - name: Mutations
         run: |
           cargo +${{ env.RUST_NIGHTLY }} fuzz run --verbose --careful --sanitizer ${{ matrix.sanitizer }} --no-default-features ${{ matrix.cache_args }} encode_all fuzz/corpus/encode_small -- -max_len=8193 -len_control=0 -max_total_time=180 -timeout=120 -rss_limit_mb=4096
-          cargo +${{ env.RUST_NIGHTLY }} fuzz run --verbose --careful --sanitizer ${{ matrix.sanitizer }} --no-default-features ${{ matrix.cache_args }} decode_all fuzz/corpus/decode_small -- -max_len=8193 -len_control=0 -max_total_time=180 -timeout=120 -rss_limit_mb=4096
+          cargo +${{ env.RUST_NIGHTLY }} fuzz run --verbose --careful --sanitizer ${{ matrix.sanitizer }} --no-default-features ${{ matrix.cache_args }} decode_all fuzz/corpus/decode_small -- -dict=fuzz/base58.dict -max_len=8193 -len_control=0 -max_total_time=180 -timeout=120 -rss_limit_mb=4096
       - name: Base58Check mutations
         if: matrix.label == 'default' || matrix.label == 'cache'
         run: |
@@ -667,8 +668,9 @@ jobs:
         run: |
           cargo +${{ env.RUST_NIGHTLY }} fuzz run --verbose --careful --sanitizer ${{ matrix.sanitizer }} --no-default-features ${{ matrix.cache_args }} encode_all -- -runs=0 -max_len=65537 -timeout=120 -rss_limit_mb=4096
           cargo +${{ env.RUST_NIGHTLY }} fuzz run --verbose --careful --sanitizer ${{ matrix.sanitizer }} --no-default-features ${{ matrix.cache_args }} decode_all -- -runs=0 -max_len=89502 -timeout=120 -rss_limit_mb=4096
+          cargo +${{ env.RUST_NIGHTLY }} fuzz run --verbose --careful --sanitizer ${{ matrix.sanitizer }} --no-default-features ${{ matrix.cache_args }} mul_all -- -runs=0 -max_len=16384 -timeout=120 -rss_limit_mb=4096
       - name: Direct multiplication and NTT mutations with independent Malachite oracle
-        if: matrix.sanitizer == 'address' && (matrix.label == 'default' || matrix.label == 'cache')
+        if: matrix.sanitizer == 'address'
         run: |
           set -e -o pipefail
           mkdir -p fuzz/artifacts/mul_all

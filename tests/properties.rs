@@ -236,3 +236,41 @@ fn tuning_preconditions_reject_invalid_values() {
     })
     .unwrap_err();
 }
+
+#[test]
+fn ntt_mul_and_wrapped_hooks_match_mul_with() {
+    let cases: [(&[u64], &[u64]); 3] = [
+        (&[], &[1, 2, 3, 4]),
+        (&[u64::MAX; 4], &[u64::MAX; 4]),
+        (&[0x1234_5678_9abc_def0; 20], &[0xfedc_ba98_7654_3210; 20]),
+    ];
+    for (a, b) in cases {
+        let mut want = vec![0u64; a.len() + b.len()];
+        let mut scratch = vec![0u64; internals::scratch_len(a.len().max(b.len()))];
+        internals::mul_with(&mut want, a, b, &mut scratch, internals::ifma_threshold());
+        for cached in [false, true] {
+            for portable in [false, true] {
+                for prepare in [false, true] {
+                    for max_log in [None, Some(5)] {
+                        let mut got = vec![0xA5A5_A5A5_A5A5_A5A5u64; want.len()];
+                        internals::ntt_mul(&mut got, a, b, cached, portable, prepare, max_log);
+                        assert_eq!(got, want);
+                    }
+                    for wrap_len in [4usize, 16] {
+                        let mut want_w = vec![0u64; wrap_len];
+                        internals::fold_wrapped(&mut want_w, &want);
+                        if want_w.iter().all(|&x| x == u64::MAX) {
+                            want_w.fill(0);
+                        }
+                        let mut got_w = vec![0xA5A5_A5A5_A5A5_A5A5u64; wrap_len];
+                        internals::ntt_mul_wrapped(&mut got_w, a, b, cached, portable, prepare);
+                        if got_w.iter().all(|&x| x == u64::MAX) {
+                            got_w.fill(0);
+                        }
+                        assert_eq!(got_w, want_w);
+                    }
+                }
+            }
+        }
+    }
+}

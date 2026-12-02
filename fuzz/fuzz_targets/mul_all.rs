@@ -56,7 +56,9 @@ fuzz_target!(init: isa::init(), |raw: &[u8]| {
     let squaring = control & 16 != 0;
 
     let (a_buf, b_buf) = if squaring {
-        (bytes_to_limbs(payload), Vec::new())
+        // Keep `a.len() + b.len() <= 2,048` limbs when squaring too.
+        let half = payload.len().min(MAX_INPUT_BYTES / 2);
+        (bytes_to_limbs(&payload[..half]), Vec::new())
     } else {
         let split = payload.len() * usize::from(ratio) / 255;
         (
@@ -86,7 +88,10 @@ fuzz_target!(init: isa::init(), |raw: &[u8]| {
     }
 
     // 2. Direct NTT multiplication (cached/owned, SIMD/portable, prepared/unprepared, split).
-    let max_log = force_split.then(|| 5 + u32::from((control >> 5) & 3));
+    // Bound split depth to 1-2 levels (4 or 16 leaves) relative to `out_len` so large
+    // operands do not trigger exponential 4-way recursion down to 8-limb leaves.
+    let full_log = (2 * out_len).max(8).next_power_of_two().trailing_zeros();
+    let max_log = force_split.then(|| full_log.saturating_sub(1 + u32::from((control >> 5) & 1)).max(5));
     out.fill(POISON_OUT);
     ntt_mul(&mut out, a, b, cached, portable, prepare, max_log);
     assert_eq!(

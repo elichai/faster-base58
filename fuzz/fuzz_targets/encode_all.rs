@@ -88,13 +88,13 @@ fn split_fallback(seed: u32) -> [u8; FIXED_BYTES] {
 }
 
 /// Mutate the base-58 digits of `input` instead of its bytes, and return the new bytes if
-/// they fit in `max_size`. Byte mutations rewrite every digit below the changed byte, so
-/// they almost never make runs of the zero digit `1`, which make whole leaves and subtrees
-/// of the encoders' division tree zero. This writes such a run or applies libFuzzer's
-/// mutations to the digit values.
+/// they fit in `max_size`. Uses the uninstrumented Malachite reference oracle rather than
+/// `faster_base58` so mutations stay fast and cannot trigger non-reproducing crashes inside
+/// `LLVMFuzzerCustomMutator`.
 fn mutate_digits(input: &[u8], max_size: usize, seed: u32) -> Option<Vec<u8>> {
-    let text = faster_base58::Base58::bitcoin().encode(input).into_string();
-    let mut digits: Vec<u8> = text.bytes().map(|c| DIGIT[c as usize]).collect();
+    let max_size = max_size.min(MAX_INPUT_BYTES);
+    let text = support::reference::encode(input);
+    let mut digits: Vec<u8> = text.iter().map(|&c| DIGIT[c as usize]).collect();
     let len = digits.len();
     let mut state = u64::from(seed);
     let mut below = |n: usize| {
@@ -119,16 +119,13 @@ fn mutate_digits(input: &[u8], max_size: usize, seed: u32) -> Option<Vec<u8>> {
         .iter()
         .map(|&d| support::ALPHABET[usize::from(d) % 58])
         .collect();
-    let bytes = faster_base58::Base58::bitcoin()
-        .decode(&text)
-        .into_vec()
-        .ok()?;
+    let bytes = support::reference::decode(&text).ok()?;
     (bytes.len() <= max_size).then_some(bytes)
 }
 
-/// Retain libFuzzer's general mutator, but one call in eight builds the correlated columns
+/// Retain libFuzzer's general mutator, but occasionally build the correlated 64-byte inputs
 /// that force the public fixed-width encoder through its serial carry fallback, and two in
-/// eight mutate the input's base-58 digits.
+/// eight mutate large inputs' base-58 digits.
 ///
 /// # Safety
 /// `data` must be exclusively writable for `max_size` bytes, with `size <= max_size`
@@ -140,22 +137,19 @@ pub unsafe extern "C" fn LLVMFuzzerCustomMutator(
     max_size: usize,
     seed: u32,
 ) -> usize {
-    match seed & 7 {
-        0 if max_size >= FIXED_BYTES => {
-            // SAFETY: libFuzzer reserved at least 64 writable bytes.
-            unsafe { data.copy_from_nonoverlapping(split_fallback(seed).as_ptr(), FIXED_BYTES) };
-            return FIXED_BYTES;
+    if max_size >= FIXED_BYTES && (seed & 31 == 0 || (size <= 128 && seed & 7 == 0)) {
+        // SAFETY: libFuzzer reserved at least 64 writable bytes.
+        unsafe { data.copy_from_nonoverlapping(split_fallback(seed).as_ptr(), FIXED_BYTES) };
+        return FIXED_BYTES;
+    }
+    if (seed & 7 == 1 || seed & 7 == 2) && (DIGIT_MIN_BYTES..=MAX_INPUT_BYTES).contains(&size) {
+        // SAFETY: the first `size` bytes of `data` are initialized.
+        let input = unsafe { std::slice::from_raw_parts(data, size) };
+        if let Some(bytes) = mutate_digits(input, max_size, seed) {
+            // SAFETY: `bytes.len() <= max_size`, and `bytes` is a separate allocation.
+            unsafe { data.copy_from_nonoverlapping(bytes.as_ptr(), bytes.len()) };
+            return bytes.len();
         }
-        1 | 2 if size >= DIGIT_MIN_BYTES => {
-            // SAFETY: the first `size` bytes of `data` are initialized.
-            let input = unsafe { std::slice::from_raw_parts(data, size) };
-            if let Some(bytes) = mutate_digits(input, max_size, seed) {
-                // SAFETY: `bytes.len() <= max_size`, and `bytes` is a separate allocation.
-                unsafe { data.copy_from_nonoverlapping(bytes.as_ptr(), bytes.len()) };
-                return bytes.len();
-            }
-        }
-        _ => {}
     }
     // SAFETY: libFuzzer owns `data` for `max_size` bytes and exports this mutator ABI.
     unsafe { LLVMFuzzerMutate(data, size, max_size) }

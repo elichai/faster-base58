@@ -196,16 +196,15 @@ the full boundary corpus exercises larger kernels without spending the entire
 mutation budget on large inputs. For sustained large-input fuzzing,
 replace `-runs=0` with `-max_total_time=3600`.
 
-`encode_full_width` adds structured large-input mutations. Each raw input expands
-to exactly 65,537 bytes; its first byte has the high bit set. Empty input uses
-`0xA5`. Thus shrinking raw inputs cannot avoid the native IFMA host's NTT paths.
-It runs the same round-trip checks as `encode_all`, with the Malachite oracle,
-capacities, canaries and owned-helper checks. This structured domain does not cover
-every 65,537-byte value. Unsupported CPU instructions are never forced.
-Threshold retuning must recheck the size needed to reach actual transforms.
+`encode_full_width` and `decode_full_width` add structured large-input mutations
+(256 KiB / 1 MiB for encoding and 128 KiB / 2 MiB for decoding, with `raw[0]` as
+a dedicated control byte and `&raw[1..]` as the payload seed). Shrinking raw
+inputs cannot avoid native IFMA NTT thresholds or owned `log19`+ twiddles above
+`CACHE_MAX_LOG = 18`. Unsupported CPU instructions are never forced. Threshold
+retuning must recheck the size needed to reach actual transforms.
 
-The fuzz-only `full-width` feature enables this slower target. The optional manual
-Verification fuzz dispatch runs it for 180 seconds with careful ASan in default/cache rows; general
+The fuzz-only `full-width` feature enables these slower targets. The optional manual
+Verification fuzz dispatch runs them for 180 seconds with careful ASan in default/cache rows; general
 targets and complete boundary replays remain separate. The raw mutation cap is
 8,193 bytes. `-print_corpus_stats=1` supplies each base input's
 `InputInfo::NumExecutedMutations` from libFuzzer bundled in `libfuzzer-sys`
@@ -227,10 +226,12 @@ the fixed encoder's split carry use its serial fallback. These inputs belong in
 the deterministic generator because the relationship is arithmetic, not a
 useful byte token for a dictionary.
 
-`encode_all` has a custom mutator. One call in eight builds such a split-carry
-input. Two in eight, for inputs of at least 256 bytes, mutate the input's base-58
-digits instead of its bytes: they write a run of up to 20,480 zero digits, or apply
-libFuzzer's mutations to the digit values, and decode the result back to bytes.
+`encode_all` has a custom mutator. It occasionally builds such a split-carry
+input (1 in 32 mutations, or 1 in 8 for inputs up to 128 bytes), and two in
+eight, for inputs of 256..=65,537 bytes, mutate the input's base-58 digits via
+the uninstrumented Malachite reference oracle rather than bytes: they write a run
+of up to 20,480 zero digits, or apply libFuzzer's mutations to the digit values,
+and decode the result back to bytes.
 A changed byte rewrites every digit below it, so byte mutations almost never make
 the zero-digit runs that zero whole leaves and subtrees of the division tree. The
 other calls use libFuzzer's mutations. Replay, merge and coverage do not run the
@@ -238,7 +239,8 @@ mutator; the corpus keeps its byte results.
 
 The shared corpus lives on the protected orphan `fuzz-corpus` branch. PR CI
 replays a pinned revision. Manual Verification campaigns never publish; nightly
-workers sample at most 16 stored inputs per target and must report actual mutations.
+workers sample at most 16 stored inputs per general target (4 per full-width
+target) and must report actual mutations.
 The trusted publisher adds coverage-producing inputs after ASan replay and keeps
 every stored input. See [corpus storage and publishing](../docs/fuzzing-corpus.md).
 Run `python3 fuzz/corpus_store.py validate CORPUS_ROOT` before replay.
@@ -248,7 +250,7 @@ afterward. Full-store replays and merges remain separate from mutation sampling.
 
 To shrink the store, merge it with any new campaigns from the seeds alone, as in
 [CI.md](../CI.md#fuzz-corpus-workflow), in every build that selects different code:
-`-C target-cpu=generic` and `native`, cache off and on (`full-width` for the three
+`-C target-cpu=generic` and `native`, cache off and on (`full-width` for the two
 full-width targets and `check` for `check_all`), on AArch64 and on an x86-64 CPU
 with AVX-512 IFMA and VBMI. Include the `avx2` and `sse41` ceilings with generic
 flags and both cache policies on x86-64.

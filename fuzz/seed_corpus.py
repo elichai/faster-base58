@@ -110,8 +110,10 @@ def main():
     for target in ["encode_full_width", "decode_full_width"]:
         write_seed(target, "nonperiodic", b"\x40\x01\x02")
     # Cover all 5 O(n log n) decoders at 128 KiB and 2 MiB, plus leading-zero/nonperiodic modes.
+    # Vary payload bytes across control values so seed replay exercises exact/slack/short buffers
+    # and all invalid-byte values.
     for control in [*range(5), 0x20, *range(0x80, 0x85), 0xE0]:
-        write_seed("decode_full_width", f"mode-{control}", bytes([control, 1, 2]))
+        write_seed("decode_full_width", f"mode-{control}", bytes([control, 1, control ^ 2]))
     for length in [0, 1, 2, 4, 21, 28, 32, 60, 64, 512, 1536, 8193]:
         for label, raw in [("zeros", bytes(length)),
                            ("pattern", bytes((i * 73 + 1) % 256 for i in range(length)))]:
@@ -124,6 +126,7 @@ def main():
         ("unbalanced", b"\x01\x20" + b"\xff" * 1024),
         ("split", b"\x0d\x80" + b"\xff" * 512),
         ("portable-wrapped", b"\x27\x80" + b"\xff" * 512),
+        ("prepared-wrapped", b"\x45\x80" + b"\xff" * 64),
         ("ifma-band", b"\x05\x80" + bytes((i * 37 + 5) % 256 for i in range(2048))),
         ("ntt-large", b"\x65\x80" + bytes((i * 53 + 3) % 256 for i in range(8192))),
     ]:
@@ -185,7 +188,7 @@ def main():
         + len(UNICODE_LENGTHS) * len(INVALID_UNICODE) * 2
         + sum(n <= SMALL_MAX_BYTES for n in UNICODE_LENGTHS) * len(INVALID_UNICODE) * 2
         + 2 * (len(RADIX_LENGTHS) + sum(n <= SMALL_MAX_BYTES for n in RADIX_LENGTHS))
-        + 72 + len(SPLIT_FALLBACKS)
+        + 73 + len(SPLIT_FALLBACKS)
     )
     print(f"Prepared {count} deterministic seeds in {ROOT}")
 
