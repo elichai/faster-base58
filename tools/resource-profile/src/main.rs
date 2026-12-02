@@ -271,7 +271,6 @@ fn check_competitors() {
     for size in [0, 1, 31, 32, 33, 63, 64, 65, 513] {
         for data in [data(size), vec![0; size], vec![0xff; size]] {
             let encoded = fixture(&data);
-            let text = std::str::from_utf8(&encoded).unwrap();
             for &(name, encode, decode) in &backends {
                 if name == "five8" && !matches!(size, 32 | 64) {
                     continue;

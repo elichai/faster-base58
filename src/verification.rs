@@ -208,11 +208,10 @@ fn two_digit_batched_decoding_matches_radix_and_capacity() {
         common::ALPHABET[digits[0] as usize],
         common::ALPHABET[digits[1] as usize],
     ];
-    let input = core::str::from_utf8(&text).unwrap();
     let capacity: usize = kani::any();
     kani::assume(capacity <= 3);
     let mut out = [0xA5; 5];
-    let result = crate::batched::decode_batched(input, &mut out[1..1 + capacity]);
+    let result = crate::batched::decode_batched(&text, &mut out[1..1 + capacity]);
     let value = digits[0] as u16 * 58 + digits[1] as u16;
     let zeros = if digits[0] == 0 {
         if digits[1] == 0 { 2 } else { 1 }
