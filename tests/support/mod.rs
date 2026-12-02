@@ -12,7 +12,7 @@ use faster_base58::{BufferTooSmall, Error};
 
 pub const ALPHABET: &[u8; 58] = scalar::ALPHABET;
 pub type Encode = fn(&[u8], &mut [u8]) -> Result<usize, BufferTooSmall>;
-pub type Decode = fn(&str, &mut [u8]) -> Result<usize, Error>;
+pub type Decode = fn(&[u8], &mut [u8]) -> Result<usize, Error>;
 
 /// Longest input, in bytes or characters, for the quadratic `batched` and `no-alloc`
 /// backends (`no-alloc` calls `batched` at these sizes). Their carry bounds hold per limb
@@ -376,14 +376,14 @@ pub fn fuzz_encoder_capacity(
 }
 
 /// Exact-sized output allocation for fuzzing decoders; see [`fuzz_encoder_capacity`].
-pub fn fuzz_decoder_capacity<T: AsRef<[u8]> + ?Sized>(
+pub fn fuzz_decoder_capacity(
     name: &str,
-    decode: impl Fn(&T, &mut [u8]) -> Result<usize, Error>,
-    input: &T,
+    decode: impl Fn(&[u8], &mut [u8]) -> Result<usize, Error>,
+    input: &[u8],
     want: &Result<Vec<u8>, usize>,
     capacity: usize,
 ) {
-    let len = input.as_ref().len();
+    let len = input.len();
     let mut output = vec![CANARY; capacity];
     let result = decode(input, &mut output);
     match want {
@@ -438,10 +438,10 @@ pub fn fuzz_encoder(
 
 /// One full fuzz conversion for valid input (plus a sampled short-buffer check), or one
 /// capacity check for invalid input.
-pub fn fuzz_decoder<T: AsRef<[u8]> + ?Sized>(
+pub fn fuzz_decoder(
     name: &str,
-    decode: impl Fn(&T, &mut [u8]) -> Result<usize, Error>,
-    input: &T,
+    decode: impl Fn(&[u8], &mut [u8]) -> Result<usize, Error>,
+    input: &[u8],
     want: &Result<Vec<u8>, usize>,
     selector: usize,
     short_mask: usize,
@@ -455,7 +455,7 @@ pub fn fuzz_decoder<T: AsRef<[u8]> + ?Sized>(
             }
         }
         Err(_) => {
-            let len = input.as_ref().len();
+            let len = input.len();
             let capacity = if len > 0 && selector & short_mask == 0 {
                 short_capacity(len, selector)
             } else {
@@ -523,7 +523,7 @@ pub fn check_encode(data: &[u8], selector: usize) -> String {
 }
 
 /// Differential-fuzz every encoder whose `(min, max)` domain covers `data`.
-pub fn fuzz_encode(data: &[u8], selector: usize) -> String {
+pub fn fuzz_encode(data: &[u8], selector: usize) -> Vec<u8> {
     let want = oracle_encode(data);
     assert!(want.len() <= faster_base58::Base58::bitcoin().max_encoded_len(data.len()));
     if data.len() <= 256 || selector & 3 == 0 {
@@ -544,14 +544,14 @@ pub fn fuzz_encode(data: &[u8], selector: usize) -> String {
     if let Some(encode) = fixed_portable_encoder(data.len()) {
         fuzz_encoder("fixed-portable", encode, data, &want, selector, 7);
     }
-    String::from_utf8(want).unwrap()
+    want
 }
 
 /// Checks every encoder on `data`, then every decoder on the expected text. The expected
 /// decoding is `data` itself, so no decode oracle runs.
 pub fn check_round_trip(data: &[u8], selector: usize) {
     let text = check_encode(data, selector);
-    check_decode_as(&text, &Ok(data.to_vec()), selector);
+    check_decode_as(text.as_bytes(), &Ok(data.to_vec()), selector);
 }
 
 /// Fuzz-optimized round trip across all domain-eligible encoders and decoders.
@@ -583,8 +583,9 @@ pub fn bs58_decode(input: &[u8]) -> Result<Vec<u8>, usize> {
     })
 }
 
-pub fn oracle_decode(input: &str) -> Result<Vec<u8>, usize> {
-    let result = oracle_decode_bytes(input.as_bytes());
+pub fn oracle_decode(input: impl AsRef<[u8]>) -> Result<Vec<u8>, usize> {
+    let input = input.as_ref();
+    let result = oracle_decode_bytes(input);
     if let Some(scalar) = scalar::decode(input) {
         assert_eq!(
             result, scalar,
@@ -594,14 +595,14 @@ pub fn oracle_decode(input: &str) -> Result<Vec<u8>, usize> {
     result
 }
 
-pub fn check_decoder<T: AsRef<[u8]> + ?Sized>(
+pub fn check_decoder(
     name: &str,
-    decode: impl Fn(&T, &mut [u8]) -> Result<usize, Error>,
-    input: &T,
+    decode: impl Fn(&[u8], &mut [u8]) -> Result<usize, Error>,
+    input: &[u8],
     want: &Result<Vec<u8>, usize>,
     selector: usize,
 ) {
-    let len = input.as_ref().len();
+    let len = input.len();
     let n = want.as_ref().map_or(len, Vec::len);
     for capacity in capacities(n, selector) {
         let mut storage = vec![CANARY; GUARD + capacity + GUARD];
@@ -637,12 +638,13 @@ pub fn check_decoder<T: AsRef<[u8]> + ?Sized>(
     }
 }
 
-pub fn check_decode(input: &str, selector: usize) {
+pub fn check_decode(input: impl AsRef<[u8]>, selector: usize) {
+    let input = input.as_ref();
     check_decode_as(input, &oracle_decode(input), selector);
 }
 
-fn check_decode_as(input: &str, want: &Result<Vec<u8>, usize>, selector: usize) {
-    let sig = significant_chars(input.as_bytes());
+fn check_decode_as(input: &[u8], want: &Result<Vec<u8>, usize>, selector: usize) {
+    let sig = significant_chars(input);
     for backend in DECODERS {
         if backend.supports_test(input.len(), sig) {
             check_decoder(backend.name, backend.run, input, want, selector);
@@ -655,12 +657,12 @@ fn check_decode_as(input: &str, want: &Result<Vec<u8>, usize>, selector: usize) 
     );
 }
 
-pub fn fuzz_decode(input: &str, selector: usize) {
+pub fn fuzz_decode(input: &[u8], selector: usize) {
     fuzz_decode_as(input, &oracle_decode(input), selector);
 }
 
-pub fn fuzz_decode_as(input: &str, want: &Result<Vec<u8>, usize>, selector: usize) {
-    let sig = significant_chars(input.as_bytes());
+pub fn fuzz_decode_as(input: &[u8], want: &Result<Vec<u8>, usize>, selector: usize) {
+    let sig = significant_chars(input);
     for backend in DECODERS {
         if backend.supports_fuzz(sig) {
             fuzz_decoder(backend.name, backend.run, input, want, selector, 7);
@@ -671,40 +673,6 @@ pub fn fuzz_decode_as(input: &str, want: &Result<Vec<u8>, usize>, selector: usiz
             faster_base58::Base58::bitcoin().decode(input).into_vec(),
             want.clone()
                 .map_err(|index| Error::InvalidCharacter { index })
-        );
-    }
-}
-
-/// The public decoder on raw bytes, which need not be UTF-8, against bs58.
-pub fn check_decode_bytes(input: &[u8], selector: usize) {
-    let want = oracle_decode_bytes(input);
-    let public = |input: &[u8], output: &mut [u8]| {
-        faster_base58::Base58::bitcoin()
-            .decode(input)
-            .onto(output)
-            .map(|bytes| bytes.len())
-    };
-    check_decoder("public-bytes", public, input, &want, selector);
-    assert_eq!(
-        faster_base58::Base58::bitcoin().decode(input).into_vec(),
-        want.map_err(|index| Error::InvalidCharacter { index })
-    );
-}
-
-/// Fuzz-optimized public decoder on raw bytes, which need not be UTF-8.
-pub fn fuzz_decode_bytes(input: &[u8], selector: usize) {
-    let want = oracle_decode_bytes(input);
-    let public = |input: &[u8], output: &mut [u8]| {
-        faster_base58::Base58::bitcoin()
-            .decode(input)
-            .onto(output)
-            .map(|bytes| bytes.len())
-    };
-    fuzz_decoder("public-bytes", public, input, &want, selector, 7);
-    if input.len() <= 256 || selector & 3 == 0 {
-        assert_eq!(
-            faster_base58::Base58::bitcoin().decode(input).into_vec(),
-            want.map_err(|index| Error::InvalidCharacter { index })
         );
     }
 }

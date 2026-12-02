@@ -4,7 +4,7 @@
 use faster_base58::{self as b58, BufferTooSmall, Error, internals};
 
 type Encode = fn(&[u8], &mut [u8]) -> Result<usize, BufferTooSmall>;
-type Decode = fn(&str, &mut [u8]) -> Result<usize, Error>;
+type Decode = fn(&[u8], &mut [u8]) -> Result<usize, Error>;
 
 const ENCODERS: [(&str, Encode); 5] = [
     (
@@ -107,7 +107,7 @@ fn impossible_decode_buffers_build_no_table() {
     for (input, capacity) in &cases {
         for (name, decode) in DECODERS {
             assert_eq!(
-                decode(input, &mut vec![0xA5; *capacity]),
+                decode(input.as_bytes(), &mut vec![0xA5; *capacity]),
                 Err(Error::BufferTooSmall),
                 "{name}"
             );
@@ -128,7 +128,7 @@ fn impossible_decode_buffers_build_no_table() {
     let invalid = format!("11{}é0", "z".repeat(704));
     for (name, decode) in DECODERS {
         assert_eq!(
-            decode(&invalid, &mut vec![0xA5; invalid.len()]),
+            decode(invalid.as_bytes(), &mut vec![0xA5; invalid.len()]),
             Err(Error::InvalidCharacter { index: 706 }),
             "{name}",
         );
@@ -139,7 +139,11 @@ fn impossible_decode_buffers_build_no_table() {
         for (name, decode) in DECODERS {
             for capacity in [want.len(), want.len() + 17] {
                 let mut output = vec![0xA5; capacity];
-                assert_eq!(decode(&input, &mut output), Ok(want.len()), "{name}");
+                assert_eq!(
+                    decode(input.as_bytes(), &mut output),
+                    Ok(want.len()),
+                    "{name}"
+                );
                 assert_eq!(&output[..want.len()], want, "{name}");
                 assert!(output[want.len()..].iter().all(|&b| b == 0xA5), "{name}");
             }

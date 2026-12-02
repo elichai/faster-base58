@@ -21,28 +21,9 @@ fuzz_target!(init: isa::init(), |raw: &[u8]| {
         .filter(|backend| backend.supports_fuzz(sig))
         .collect();
     let backend = decoders[usize::from(control & 0x1F) % decoders.len()];
-    support::fuzz_decoder(
-        backend.name,
-        backend.run,
-        core::str::from_utf8(&text).unwrap(),
-        &want,
-        selector,
-        15,
-    );
+    support::fuzz_decoder(backend.name, backend.run, &text, &want, selector, 15);
 
     let at = selector % text.len();
     text[at] = [0, b'0', 0x80, 0xFF][selector % 4];
-    support::fuzz_decoder(
-        "public-invalid-bytes",
-        |input: &[u8], output: &mut [u8]| {
-            faster_base58::Base58::bitcoin()
-                .decode(input)
-                .onto(output)
-                .map(|bytes| bytes.len())
-        },
-        &text[..],
-        &Err(at),
-        selector,
-        15,
-    );
+    support::fuzz_decoder(backend.name, backend.run, &text, &Err(at), selector, 15);
 });

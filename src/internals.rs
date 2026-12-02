@@ -73,6 +73,6 @@ pub use crate::{
 /// # Errors
 /// Returns [`crate::Error::InvalidCharacter`] for a byte outside the alphabet, or
 /// [`crate::Error::BufferTooSmall`] if `output` cannot hold the decoded bytes.
-pub fn decode_no_alloc(input: &str, output: &mut [u8]) -> Result<usize, crate::Error> {
-    Ok(crate::no_alloc::decode(input.as_bytes(), output)?)
+pub fn decode_no_alloc(input: &[u8], output: &mut [u8]) -> Result<usize, crate::Error> {
+    Ok(crate::no_alloc::decode(input, output)?)
 }

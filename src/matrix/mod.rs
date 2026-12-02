@@ -173,7 +173,7 @@ pub(crate) mod internals {
     /// # Errors
     /// Returns [`Error::InvalidCharacter`] for a byte outside the alphabet, or
     /// [`Error::BufferTooSmall`] if `output` cannot hold the decoded bytes.
-    pub fn decode_matrix(input: &str, output: &mut [u8]) -> Result<usize, Error> {
+    pub fn decode_matrix(input: &[u8], output: &mut [u8]) -> Result<usize, Error> {
         decode_with(&BEST, input, output, MATRIX_MIN)
     }
 
@@ -181,17 +181,16 @@ pub(crate) mod internals {
     ///
     /// # Errors
     /// Returns the same invalid-character and insufficient-buffer errors as [`decode_matrix`].
-    pub fn decode_matrix_portable(input: &str, output: &mut [u8]) -> Result<usize, Error> {
+    pub fn decode_matrix_portable(input: &[u8], output: &mut [u8]) -> Result<usize, Error> {
         decode_with(&PORTABLE, input, output, MATRIX_MIN)
     }
 
     pub(super) fn decode_with(
         k: &Kernels,
-        input: &str,
+        input: &[u8],
         output: &mut [u8],
         min: usize,
     ) -> Result<usize, Error> {
-        let input = input.as_bytes();
         let (zeros, digits) = crate::common::split_zeros(input);
         let result = if digits.len() < min {
             crate::batched::decode_parts(input, digits, output)
@@ -215,7 +214,7 @@ pub(crate) mod internals {
         /// # Errors
         /// Returns [`Error::InvalidCharacter`] for a byte outside the alphabet, or
         /// [`Error::BufferTooSmall`] if `output` cannot hold the decoded bytes.
-        pub fn decode_matrix_forced(input: &str, output: &mut [u8]) -> Result<usize, Error> {
+        pub fn decode_matrix_forced(input: &[u8], output: &mut [u8]) -> Result<usize, Error> {
             decode_with(&BEST, input, output, 0)
         }
     }
@@ -385,11 +384,11 @@ mod tests {
     use rand_xoshiro::rand_core::{Rng, SeedableRng};
 
     /// The matrix path at every size up to `MAX_CHARS`.
-    fn forced_best(s: &str, out: &mut [u8]) -> Result<usize, Error> {
+    fn forced_best(s: &[u8], out: &mut [u8]) -> Result<usize, Error> {
         decode_with(&BEST, s, out, 0)
     }
 
-    fn forced_portable(s: &str, out: &mut [u8]) -> Result<usize, Error> {
+    fn forced_portable(s: &[u8], out: &mut [u8]) -> Result<usize, Error> {
         decode_with(&PORTABLE, s, out, 0)
     }
 
@@ -570,38 +569,42 @@ mod tests {
             let s = format!("{}0", "z".repeat(n - 1));
             let index = n - 1;
             assert_eq!(
-                decode_matrix(&s, &mut [0; 5000]),
+                decode_matrix(s.as_bytes(), &mut [0; 5000]),
                 Err(Error::InvalidCharacter { index })
             );
             assert_eq!(leaf(&mut [0; 564], s.as_bytes()), None);
         }
         assert_eq!(built(), 0);
         // The check can fail: a valid input builds a table.
-        decode_matrix(&"z".repeat(MATRIX_MIN), &mut [0; 5000]).expect("valid");
+        decode_matrix("z".repeat(MATRIX_MIN).as_bytes(), &mut [0; 5000]).expect("valid");
         assert_eq!(built(), 1);
     }
 
     #[test]
     fn buffers() {
         for (name, f) in FORCED {
-            assert_eq!(f("", &mut []), Ok(0), "{name}");
+            assert_eq!(f(b"", &mut []), Ok(0), "{name}");
             assert_eq!(decode_vec(f, "111"), Ok(vec![0, 0, 0]), "{name}");
-            assert_eq!(f("5Q", &mut []), Err(Error::BufferTooSmall), "{name}");
-            assert_eq!(f("15Q", &mut [0; 1]), Err(Error::BufferTooSmall), "{name}");
-            assert_eq!(f("15Q", &mut [0; 2]), Ok(2), "{name}");
+            assert_eq!(f(b"5Q", &mut []), Err(Error::BufferTooSmall), "{name}");
+            assert_eq!(f(b"15Q", &mut [0; 1]), Err(Error::BufferTooSmall), "{name}");
+            assert_eq!(f(b"15Q", &mut [0; 2]), Ok(2), "{name}");
             let s = format!("11{}", "z".repeat(3000));
             let want = decode_vec(decode_batched, &s).expect("valid");
             let mut exact = vec![0; want.len()];
-            assert_eq!(f(&s, &mut exact), Ok(want.len()), "{name}");
+            assert_eq!(f(s.as_bytes(), &mut exact), Ok(want.len()), "{name}");
             assert_eq!(exact, want, "{name}");
-            assert_eq!(f(&s, &mut exact[1..]), Err(Error::BufferTooSmall), "{name}");
+            assert_eq!(
+                f(s.as_bytes(), &mut exact[1..]),
+                Err(Error::BufferTooSmall),
+                "{name}"
+            );
         }
     }
 
     #[test]
     #[should_panic(expected = "too many digits for one matrix")]
     fn decode_matrix_panics_above_max_chars() {
-        let s = "z".repeat(MAX_CHARS + 1);
+        let s = vec![b'z'; MAX_CHARS + 1];
         let _ = decode_matrix(&s, &mut vec![0; s.len()]);
     }
 
@@ -626,9 +629,13 @@ mod tests {
                     let at = format!("{name}: {ones} ones, {digits} digits");
                     assert_eq!(decode_vec(f, &s).as_ref(), Ok(&want), "{at}");
                     let mut exact = vec![0; want.len()];
-                    assert_eq!(f(&s, &mut exact), Ok(want.len()), "{at}");
+                    assert_eq!(f(s.as_bytes(), &mut exact), Ok(want.len()), "{at}");
                     assert_eq!(exact, want, "{at}");
-                    assert_eq!(f(&s, &mut exact[1..]), Err(Error::BufferTooSmall), "{at}");
+                    assert_eq!(
+                        f(s.as_bytes(), &mut exact[1..]),
+                        Err(Error::BufferTooSmall),
+                        "{at}"
+                    );
                 }
             }
         }

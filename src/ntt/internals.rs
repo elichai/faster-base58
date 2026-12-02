@@ -45,7 +45,7 @@ impl Ntt {
 /// Returns [`Error::InvalidCharacter`] for a byte outside the alphabet, or
 /// [`Error::BufferTooSmall`] if `output` cannot hold the decoded bytes.
 pub fn decode_ntt_with(
-    input: &str,
+    input: &[u8],
     output: &mut [u8],
     cached: bool,
     threshold: usize,
@@ -73,7 +73,7 @@ pub fn decode_ntt_with(
 /// # Errors
 /// Returns the same invalid-character and insufficient-buffer errors as
 /// [`cached::decode_ntt_cached`].
-pub fn decode_ntt_portable(input: &str, output: &mut [u8]) -> Result<usize, Error> {
+pub fn decode_ntt_portable(input: &[u8], output: &mut [u8]) -> Result<usize, Error> {
     dc::decode_with_leaf::<dc::BestLeaf>(input, output, &mut Ntt::new(Kernels::portable()))
 }
 

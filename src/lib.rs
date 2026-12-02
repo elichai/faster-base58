@@ -192,10 +192,10 @@ mod verification;
 #[cfg(test)]
 pub(crate) use api::encode;
 
-/// Automatic decoding with the hooks' `&str` / [`Error`] signature, for unit tests.
+/// Automatic decoding with the hooks' `&[u8]` / [`Error`] signature, for unit tests.
 #[cfg(test)]
-pub(crate) fn decode(input: &str, output: &mut [u8]) -> Result<usize, Error> {
-    Ok(api::decode(input.as_bytes(), output)?)
+pub(crate) fn decode(input: &[u8], output: &mut [u8]) -> Result<usize, Error> {
+    Ok(api::decode(input, output)?)
 }
 pub use config::{Base58, DecodeInput, EncodeInput};
 

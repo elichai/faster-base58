@@ -90,7 +90,7 @@ proptest! {
     #[test]
     fn malformed_utf8_strings_report_first_bad_byte(data in prop::collection::vec(any::<u8>(), 0..2049), capacity in any::<usize>()) {
         // The public backends accept &str. Invalid UTF-8 is outside that API's domain.
-        check_decode(&String::from_utf8_lossy(&data), capacity);
+        check_decode(&data, capacity);
     }
 
     #[test]
@@ -134,10 +134,9 @@ fn large_ntt_decode_matches_independent_reference() {
     let len = (1 << 20) + 1;
     let data: Vec<u8> = (0..len).map(|i| (i * 73 + 1) as u8).collect();
     let text = support::reference::encode(&data);
-    let text = std::str::from_utf8(&text).unwrap();
     for decode in [internals::decode_ntt, internals::decode_ntt_cached] {
         let mut output = vec![0xa5; len + 1];
-        assert_eq!(decode(text, &mut output[..len]), Ok(len));
+        assert_eq!(decode(&text, &mut output[..len]), Ok(len));
         assert_eq!(&output[..len], &data);
         assert_eq!(output[len], 0xa5);
     }
@@ -203,13 +202,12 @@ fn tuned_backends_match_bs58() {
                 assert_eq!(out, want);
             }
         }
-        let text = std::str::from_utf8(&want).unwrap();
         for cached in [false, true] {
             for threshold in [0, 1, usize::MAX] {
                 for prepared in [0, 1, usize::MAX] {
                     let mut out = vec![0; data.len()];
                     assert_eq!(
-                        internals::decode_ntt_with(text, &mut out, cached, threshold, prepared),
+                        internals::decode_ntt_with(&want, &mut out, cached, threshold, prepared),
                         Ok(data.len())
                     );
                     assert_eq!(out, data);

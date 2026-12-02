@@ -23,18 +23,18 @@ pub fn encode(input: &[u8]) -> Option<Vec<u8>> {
     Some(result)
 }
 
-pub fn decode(input: &str) -> Option<Result<Vec<u8>, usize>> {
+pub fn decode(input: &[u8]) -> Option<Result<Vec<u8>, usize>> {
     let mut value = Some(0u128);
-    for (index, byte) in input.bytes().enumerate() {
+    for (index, &byte) in input.iter().enumerate() {
         let Some(digit) = ALPHABET.iter().position(|&candidate| candidate == byte) else {
             return Some(Err(index));
         };
         value = value.and_then(|n| n.checked_mul(58)?.checked_add(digit as u128));
     }
     // Still scan for invalid bytes after overflow: validation and numeric range
-    // are separate properties, and error indices count UTF-8 bytes.
+    // are separate properties, and error indices count bytes.
     let value = value?;
-    let zeros = input.bytes().take_while(|&byte| byte == b'1').count();
+    let zeros = input.iter().take_while(|&&byte| byte == b'1').count();
     let bytes = value.to_be_bytes();
     let first = bytes
         .iter()
@@ -66,18 +66,22 @@ mod tests {
     #[test]
     fn vectors_and_range_are_explicit() {
         for (bytes, text) in [
-            (&b""[..], ""),
-            (&[0][..], "1"),
-            (&[0, 0, 1][..], "112"),
-            (&[57][..], "z"),
-            (&[58][..], "21"),
+            (&b""[..], &b""[..]),
+            (&[0][..], &b"1"[..]),
+            (&[0, 0, 1][..], &b"112"[..]),
+            (&[57][..], &b"z"[..]),
+            (&[58][..], &b"21"[..]),
         ] {
-            assert_eq!(encode(bytes), Some(text.as_bytes().to_vec()));
+            assert_eq!(encode(bytes), Some(text.to_vec()));
             assert_eq!(decode(text), Some(Ok(bytes.to_vec())));
         }
         assert!(encode(&[1; 17]).is_none());
-        assert!(decode(&"z".repeat(23)).is_none());
-        assert_eq!(decode(&format!("{}é", "z".repeat(23))), Some(Err(23)));
+        assert!(decode("z".repeat(23).as_bytes()).is_none());
+        assert_eq!(
+            decode(format!("{}é", "z".repeat(23)).as_bytes()),
+            Some(Err(23))
+        );
+        assert_eq!(decode(b"12\x80"), Some(Err(2)));
         assert_eq!(encode(&[0; 64]), Some(vec![b'1'; 64]));
     }
 

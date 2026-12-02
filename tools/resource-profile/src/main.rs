@@ -22,7 +22,7 @@ const TIMING_PROTOCOL: &str = "base58-timing-20261025-v2";
 static ALLOCATOR: allocator::Counting = allocator::Counting;
 
 type Encode = fn(&[u8], &mut [u8]) -> Result<usize, b58::BufferTooSmall>;
-type Decode = fn(&str, &mut [u8]) -> Result<usize, b58::Error>;
+type Decode = fn(&[u8], &mut [u8]) -> Result<usize, b58::Error>;
 
 const BACKENDS: &[(&str, Encode, Decode)] = &[
     (
@@ -284,11 +284,11 @@ fn check_competitors() {
                     encode(&data, &mut output[..len - 1]).unwrap_err();
                 }
                 let mut output = vec![0; size];
-                let len = decode(text, &mut output).unwrap();
+                let len = decode(&encoded, &mut output).unwrap();
                 assert_eq!(len, size, "{name} decode length");
                 assert_eq!(output, data, "{name} decode bytes");
                 if len != 0 {
-                    decode(text, &mut output[..len - 1]).unwrap_err();
+                    decode(&encoded, &mut output[..len - 1]).unwrap_err();
                 }
             }
         }
@@ -296,7 +296,7 @@ fn check_competitors() {
     #[cfg(feature = "five8")]
     for size in [0, 1, 31, 33, 63, 65, 513] {
         competitors::encode_five8(&data(size), &mut [0; 88]).unwrap_err();
-        competitors::decode_five8("1", &mut vec![0; size]).unwrap_err();
+        competitors::decode_five8(b"1", &mut vec![0; size]).unwrap_err();
     }
 }
 
@@ -541,7 +541,7 @@ fn worker(mode: &str, operation: &str, backend: &str, size: usize, samples: usiz
         if operation == "encode" {
             encode(black_box(&input), black_box(out)).unwrap()
         } else {
-            decode(black_box(text), black_box(out)).unwrap()
+            decode(black_box(text.as_bytes()), black_box(out)).unwrap()
         }
     };
     if mode == "allocations" {
@@ -605,7 +605,7 @@ fn inventory(operation: &str, size: usize) {
         }
         "decode" => {
             assert!((1..=5632).contains(&size));
-            let input = "z".repeat(size);
+            let input = vec![b'z'; size];
             let mut expected = vec![0; size];
             let len = malachite::decode_malachite(&input, &mut expected).unwrap();
             expected.truncate(len);
@@ -762,7 +762,7 @@ fn main() {
                     let len = encode(&data, &mut out).unwrap();
                     assert_eq!(&out[..len], encoded);
                     let mut out = vec![0; size];
-                    let len = decode(text, &mut out).unwrap();
+                    let len = decode(text.as_bytes(), &mut out).unwrap();
                     assert_eq!(&out[..len], data);
                 }
             }

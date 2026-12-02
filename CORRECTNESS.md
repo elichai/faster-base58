@@ -183,8 +183,8 @@ the stored corpus, nightly mutation and merge, ASan replay and source coverage,
 as well as the manual fuzz dispatch, with the `check` feature enabled.
 
 General target budgets are 65,537 binary bytes and
-`max_encoded_len(65_537) = 89,502` decode bytes. Lossy UTF-8 and inserted
-characters can expand text. These budgets are not format limits or coverage of
+`max_encoded_len(65_537) = 89,502` decode bytes. Inserted invalid bytes or
+multi-byte UTF-8 sequences can extend decoded inputs by 1–4 bytes. These budgets are not format limits or coverage of
 every transform size. The 8,193-byte native mutation cap does not reach real NTT
 thresholds on the IFMA host; large boundary replay, MSan and Miri do exercise NTT.
 

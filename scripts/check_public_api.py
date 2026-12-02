@@ -84,7 +84,7 @@ use faster_base58::internals::{HOOK_NAMES};
 use faster_base58::internals::{ifma_mul, ifma_scratch_len};
 fn main() {
     type Encode = fn(&[u8], &mut [u8]) -> Result<usize, BufferTooSmall>;
-    type Decode = fn(&str, &mut [u8]) -> Result<usize, Error>;
+    type Decode = fn(&[u8], &mut [u8]) -> Result<usize, Error>;
     let encoders: [Encode; 9] = [encode_batched, encode_karatsuba, encode_matrix, encode_matrix_portable,
                                encode_ntt, encode_ntt_cached, encode_ntt_portable,
                                encode_radix, encode_radix_portable];
@@ -100,7 +100,7 @@ fn main() {
     }
     for decode in decoders {
         let mut output = [0xA5; 8];
-        assert_eq!(decode("112", &mut output), Ok(3));
+        assert_eq!(decode(b"112", &mut output), Ok(3));
         assert_eq!(&output[..3], &[0, 0, 1]);
         assert_eq!(&output[3..], &[0xA5; 5]);
     }

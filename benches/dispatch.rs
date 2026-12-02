@@ -49,18 +49,18 @@ fn dispatch(c: &mut Criterion) {
                 },
             );
         }
-        let sig_chars = support::significant_chars(text.as_bytes());
+        let sig_chars = support::significant_chars(&encoded);
         for backend in support::DECODERS {
             let (name, f) = (backend.name, backend.run);
-            if !backend.supports_test(text.len(), sig_chars) {
+            if !backend.supports_test(encoded.len(), sig_chars) {
                 continue;
             }
             let mut out = vec![0; size];
-            assert_eq!(f(text, &mut out), Ok(size), "{name} decode {size}");
+            assert_eq!(f(&encoded, &mut out), Ok(size), "{name} decode {size}");
             assert_eq!(out, data, "{name} decode {size}");
             group.bench_with_input(
                 BenchmarkId::new(format!("decode/{name}"), size),
-                &text,
+                &encoded,
                 |b, s| {
                     b.iter(|| f(black_box(s), black_box(&mut out)).unwrap());
                 },

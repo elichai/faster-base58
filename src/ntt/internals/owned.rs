@@ -12,7 +12,7 @@ use crate::{BufferTooSmall, Error};
 /// # Errors
 /// Returns [`Error::InvalidCharacter`] for a byte outside the alphabet, or
 /// [`Error::BufferTooSmall`] if `output` cannot hold the decoded bytes.
-pub fn decode_ntt(input: &str, output: &mut [u8]) -> Result<usize, Error> {
+pub fn decode_ntt(input: &[u8], output: &mut [u8]) -> Result<usize, Error> {
     dc::decode_with(input, output, &mut Ntt::new_owned(Kernels::best()))
 }
 

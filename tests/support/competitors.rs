@@ -9,7 +9,7 @@ pub fn encode_bs58(input: &[u8], output: &mut [u8]) -> Result<usize, BufferTooSm
 }
 
 #[cfg(feature = "bs58")]
-pub fn decode_bs58(input: &str, output: &mut [u8]) -> Result<usize, Error> {
+pub fn decode_bs58(input: &[u8], output: &mut [u8]) -> Result<usize, Error> {
     bs58::decode(input)
         .onto(output)
         .map_err(|error| match error {
@@ -41,7 +41,7 @@ pub fn encode_five8(input: &[u8], output: &mut [u8]) -> Result<usize, BufferTooS
 
 /// The exact 32/64-byte output selects five8's width. Non-fixture errors are collapsed.
 #[cfg(feature = "five8")]
-pub fn decode_five8(input: &str, output: &mut [u8]) -> Result<usize, Error> {
+pub fn decode_five8(input: &[u8], output: &mut [u8]) -> Result<usize, Error> {
     let size = output.len();
     match size {
         32 => five8::decode_32(input, output.try_into().unwrap()),

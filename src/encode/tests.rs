@@ -145,7 +145,7 @@ fn boundaries() {
     for k in [1, 9, 10, 11, 19, 20, 21, 100, 1000, 5000] {
         for s in ["z".repeat(k), format!("2{}", "1".repeat(k))] {
             let mut data = vec![0; s.len()];
-            let n = decode(&s, &mut data).unwrap();
+            let n = decode(s.as_bytes(), &mut data).unwrap();
             check(&data[..n]);
         }
     }
@@ -228,7 +228,7 @@ fn large_inputs_round_trip() {
         let sig = split_zeros(&data).1.len();
         let want = encode_vec(ENCODERS[0].2, &data);
         let mut back = vec![0; data.len()];
-        let n = decode(core::str::from_utf8(&want).unwrap(), &mut back).unwrap();
+        let n = decode(&want, &mut back).unwrap();
         assert!(back[..n] == data[..], "round trip, {} bytes", data.len());
         for &(name, max_sig, f) in &ENCODERS[1..] {
             if sig > max_sig {

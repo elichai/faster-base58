@@ -17,12 +17,12 @@ allocate exact-sized output buffers (leaving ASan heap redzones exposed at both
 ends), run one full conversion per eligible backend (alternating exact and +17
 slack with untouched-tail canaries), and sample short-buffer checks (`0`, `n - 1`,
 or a prefix) on a subset of inputs. Exhaustive multi-capacity checks remain in the
-unit and property suites. Decoding checks the first
-invalid byte index. The public decoder takes raw bytes, so decode also passes the
-fuzz input unchanged, including invalid UTF-8. The backend hooks take `&str`, so
-they see malformed UTF-8 only after lossy conversion. `encode_all` focuses on
-encoding across all eligible encoders (`decode_all` covers decoding separately up
-to 89,502 characters).
+unit and property suites. Decoding checks the first invalid byte index. Both the public decoder and all
+`__internals` decode hooks take raw `&[u8]` directly without UTF-8 conversion, so
+every backend sees raw non-UTF-8 bytes (including lone `0x80..=0xFF` bytes) as
+well as valid Base58 and multi-byte UTF-8 invalid sequences. `encode_all` focuses
+on encoding across all eligible encoders (`decode_all` covers decoding separately
+up to 89,502 bytes).
 
 The forced `radix` and `radix-portable` encoders bypass production CPU and size
 selection, so differential checks exercise them on every target. Both fall back
@@ -91,16 +91,16 @@ the remaining suffix starts with `z`, so shrinking cannot avoid a large conversi
 Bits 0..5 select one backend from the decoders eligible at that significant length
 (`auto`, `ntt`, `ntt-cached`, `ntt-portable`, `malachite`), comparing it with
 Malachite's independent conversion and the residue check using one full conversion
-and sampled short-buffer checks. It then inserts an invalid ASCII or non-UTF-8 byte
-and checks the public decoder's first-invalid offset. These targets use the
-`full-width` feature and an 8,193-byte raw mutation cap.
+and sampled short-buffer checks. It then inserts a raw invalid byte (`0x00`, `b'0'`,
+`0x80`, or `0xFF`) and checks the selected decoder's first-invalid offset. These
+targets use the `full-width` feature and an 8,193-byte raw mutation cap.
 
 `encode_all` accepts up to 65,537 bytes: one byte past 64 KiB. Full-width inputs
 cross from 8,192 to 8,193 `u64` limbs. `decode_all` derives its raw-input budget from
-`max_encoded_len(65_537)`, currently 89,502 bytes. It checks both lossy strings and
-a valid alphabet mapping, then inserts an invalid ASCII or multibyte character.
-This is a raw-byte budget; lossy UTF-8 can expand it by up to 3 times, and the
-inserted character adds 1–4 UTF-8 bytes.
+`max_encoded_len(65_537)`, currently 89,502 bytes. It checks raw bytes directly on
+every eligible decoder (without UTF-8 validation or lossy rewriting), maps invalid
+inputs to the alphabet to exercise full conversions, and inserts a raw invalid
+byte or multi-byte UTF-8 sequence (adding 1–4 bytes) to check byte offsets.
 The target also checks `into_array` at capacities 0, 1, 32 and 64, using bounded
 129-byte raw and mapped prefixes. It checks output bytes, exact length errors,
 short buffers and invalid-byte offsets with the documented error precedence.

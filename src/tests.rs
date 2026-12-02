@@ -11,7 +11,7 @@ use crate::internals::{
 };
 use crate::{Error, decode, decode_malachite};
 
-pub(crate) type Decode = fn(&str, &mut [u8]) -> Result<usize, Error>;
+pub(crate) type Decode = fn(&[u8], &mut [u8]) -> Result<usize, Error>;
 
 /// Every decoder under test, with its maximum supported significant character count.
 const DECODERS: &[(&str, usize, Decode)] = &[
@@ -31,7 +31,8 @@ const DECODERS: &[(&str, usize, Decode)] = &[
 ];
 
 /// Decodes into an ample buffer and checks nothing past the result was written.
-pub(crate) fn decode_vec(f: Decode, s: &str) -> Result<Vec<u8>, Error> {
+pub(crate) fn decode_vec(f: Decode, s: impl AsRef<[u8]>) -> Result<Vec<u8>, Error> {
+    let s = s.as_ref();
     let mut out = vec![0xAA; s.len()];
     let n = f(s, &mut out)?;
     assert!(out[n..].iter().all(|&b| b == 0xAA), "wrote past the result");
@@ -66,11 +67,15 @@ fn check(s: &str) -> Result<Vec<u8>, usize> {
         assert_eq!(got, want, "{name} on {} chars", s.len());
         if let Ok(want) = &want {
             let mut exact = vec![0xAA; want.len()];
-            assert_eq!(f(s, &mut exact), Ok(want.len()), "{name}: exact buffer");
+            assert_eq!(
+                f(s.as_bytes(), &mut exact),
+                Ok(want.len()),
+                "{name}: exact buffer"
+            );
             assert_eq!(&exact, want, "{name}: exact buffer");
             if let Some(short) = exact.get_mut(1..) {
                 assert_eq!(
-                    f(s, short),
+                    f(s.as_bytes(), short),
                     Err(Error::BufferTooSmall),
                     "{name}: short buffer"
                 );
@@ -202,7 +207,7 @@ fn random_buffer_sizes() {
             }
             for size in sizes {
                 let mut out = vec![0xAA; size];
-                let got = f(&s, &mut out);
+                let got = f(s.as_bytes(), &mut out);
                 match (&want, bad) {
                     (Some(want), _) if size >= want.len() => {
                         assert_eq!(got, Ok(want.len()), "{name}, {} into {size}", s.len());
@@ -242,12 +247,12 @@ fn errors_match_bs58() {
 #[test]
 fn edge_cases() {
     for &(_, _, f) in DECODERS {
-        assert_eq!(f("", &mut []), Ok(0));
+        assert_eq!(f(b"", &mut []), Ok(0));
         assert_eq!(decode_vec(f, "111"), Ok(vec![0, 0, 0]));
         assert_eq!(decode_vec(f, "1112"), Ok(vec![0, 0, 0, 1]));
         assert_eq!(decode_vec(f, "5Q"), Ok(vec![0xFF]));
-        assert_eq!(f("5Q", &mut []), Err(Error::BufferTooSmall));
-        assert_eq!(f("15Q", &mut [0; 1]), Err(Error::BufferTooSmall));
-        assert_eq!(f("15Q", &mut [0; 2]), Ok(2));
+        assert_eq!(f(b"5Q", &mut []), Err(Error::BufferTooSmall));
+        assert_eq!(f(b"15Q", &mut [0; 1]), Err(Error::BufferTooSmall));
+        assert_eq!(f(b"15Q", &mut [0; 2]), Ok(2));
     }
 }
