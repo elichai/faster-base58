@@ -122,10 +122,12 @@ pub(crate) mod internals {
         digits,
     };
 
-    /// General matrix encoding, with a batched fallback below [`MATRIX_MIN`].
+    /// General matrix encoding, with a batched fallback below
+    /// [`crate::internals::MATRIX_ENCODE_MIN_BYTES`].
     /// Fixed 32/64-byte encoders belong to both public allocation policies, not this hook.
     ///
-    /// Requires at most `MAX_BYTES` (8,192) significant bytes after leading zeros.
+    /// Requires at most [`crate::internals::MATRIX_ENCODE_MAX_BYTES`] (8,192) significant bytes
+    /// after leading zeros.
     ///
     /// # Errors
     /// Returns [`BufferTooSmall`] if `output` cannot hold the encoded string.

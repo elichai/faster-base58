@@ -167,9 +167,11 @@ pub(crate) mod internals {
 
     pub(crate) const PANEL_PORTABLE: Panel = PORTABLE.panel;
 
-    /// General matrix decoding, with a batched fallback below [`MATRIX_MIN`].
+    /// General matrix decoding, with a batched fallback below
+    /// [`crate::internals::MATRIX_DECODE_MIN_CHARS`].
     ///
-    /// Requires at most `MAX_CHARS` (5,632) significant characters after leading `'1'`s.
+    /// Requires at most [`crate::internals::MATRIX_DECODE_MAX_CHARS`] (5,632) significant
+    /// characters after leading `'1'`s.
     ///
     /// # Errors
     /// Returns [`Error::InvalidCharacter`] for a byte outside the alphabet, or
