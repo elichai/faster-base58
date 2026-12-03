@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.2.2](https://github.com/elichai/faster-base58/compare/v0.2.1...v0.2.2) - 2026-12-03
+
+### Other
+
+- Remove upward matrix fallbacks and rewrite fuzz targets per OSS-Fuzz guidelines ([#130](https://github.com/elichai/faster-base58/pull/130))
+
 ## [0.2.1](https://github.com/elichai/faster-base58/compare/v0.2.0...v0.2.1) - 2026-12-02
 
 ### Other
