@@ -62,7 +62,9 @@ measurement scopes.
 
 Each conversion cell labels **Encode** and **Decode**. A range is shown when the
 observed process/copy maximum exceeds the minimum by more than 3%; it is not a confidence interval.
-Logarithmic figures omit zero bytes.
+Figures plot linear conversion latency across 0 – 128 KiB with the vertical axis framed to Auto,
+Auto + cache and No allocation; bs58 exits the top edge, and five8 (32/64 B) and 144 KiB – 4 MiB
+appear in the tables.
 
 In fat-LTO tables, Auto cells show **peak internal heap** beside each direction's
 timing. These are separate, untimed public-consumer measurements at
@@ -594,7 +596,7 @@ and sampling; missing competitors must not acquire legend entries or estimates.
 The generic renderer consumes public timing CSVs and matching size CSVs, and writes
 only to a new directory. Normalized CSVs can carry `lto` and `wasm_isa` fields;
 the renderer requires consistent values within each platform and includes them
-in figure captions. Install pinned `assets/graphs/requirements.txt`, then use:
+in figure captions. It uses only the Python standard library:
 
 ```sh
 python3 -B assets/graphs/render_current.py --data TIMINGS.csv --sizes m5=DEFAULT_SIZES.csv m5+cache=CACHE_SIZES.csv --output NEW_FIGURES

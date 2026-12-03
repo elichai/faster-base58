@@ -44,9 +44,8 @@ the cargo-fuzz and Nextest pins.
 | wasmtime | 50.0.1 | `wasm_simd128` |
 | rustup-toolchain-install-master | 1.12.2 | `miri_custom`, `cache-cargo-sources` |
 | Clang/LLVM | 23 (`clang-23`, `libclang-rt-23-dev`) | Fuzzing and native sanitizers on Linux |
-| Python | 3.11 or later (the scripts use `tomllib`) | Scripts |
+| Python | 3.11 or later (the scripts use `tomllib`) | Scripts and figure rendering |
 | Node | Not pinned | Wasm checks |
-| Matplotlib | [requirements.txt](assets/graphs/requirements.txt) | Figure rendering only |
 
 Install the Rust toolchains, components and Cargo tools. The first `rustc` call
 installs the pinned stable with clippy and rustfmt; later commands use `$nightly`:
@@ -636,9 +635,9 @@ token opens do not start CI; close and reopen them to run the checks.
 | [`scripts/test_kani_guard.py`](scripts/test_kani_guard.py) | Tests `kani_guard.py` with a fake Z3 | - | `lint` |
 | [`scripts/test_custom_miri.py`](scripts/test_custom_miri.py) | Tests the coverage guards of `run_custom_miri.py`; runs no Rust | - | `lint` |
 | [`assets/graphs/render.py`](assets/graphs/render.py) | Checks local links in the maintained guides, the README figure references and SVG syntax; checks no numbers | `--check` (required) | `measurement_tools` |
-| [`assets/graphs/render_current.py`](assets/graphs/render_current.py) | Renders public latency figures and tables from measurement CSVs into a new directory; needs Matplotlib | `--data`, `--sizes`, `--output` | - |
+| [`assets/graphs/render_current.py`](assets/graphs/render_current.py) | Renders public linear latency figures and tables from measurement CSVs into a new directory (standard library only) | `--data`, `--sizes`, `--output` | - |
 | [`assets/graphs/current.py`](assets/graphs/current.py) | Shared helpers of the two renderers | Imported only | - |
-| [`assets/graphs/test_render.py`](assets/graphs/test_render.py) | Tests the link check and the table helpers | - | `measurement_tools` |
+| [`assets/graphs/test_render.py`](assets/graphs/test_render.py) | Tests the link check, the table helpers and SVG rendering | - | `measurement_tools` |
 | [`fuzz/seed_corpus.py`](fuzz/seed_corpus.py) | Writes the deterministic seeds; fails if an existing seed differs | `--output DIR` (default `fuzz/corpus`) | Fuzz jobs |
 | [`fuzz/smoke-isa.sh`](fuzz/smoke-isa.sh) | Replays fixed encode/decode/Base58Check seeds with ASan under AVX2/SSE4.1 ceilings and both cache policies; checks startup receipts | `NIGHTLY`, from the repository root | `isa_smoke` |
 | [`fuzz/corpus_store.py`](fuzz/corpus_store.py) | Validates, samples, adds inputs, or replaces a corpus with a union | `validate CORPUS`, `sample INCOMING CORPUS --limit N --seed SEED`, `stage INCOMING CORPUS`, `replace INCOMING... CORPUS [--exclude ROOT]` | Fuzz corpus jobs |

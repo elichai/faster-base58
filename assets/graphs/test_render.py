@@ -129,6 +129,56 @@ class ExternalInputTests(unittest.TestCase):
         self.assertIn('--data', result.stdout)
         self.assertIn('--sizes', result.stdout)
 
+    def test_renderer_emits_linear_svg_and_tables(self):
+        import xml.etree.ElementTree as ET
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            rows = []
+            for size in [0, 32, 64, 512, 4096, 65536, 131072, 1048576, 4194304]:
+                for operation in ['encode', 'decode']:
+                    for backend, policy, scale in [('auto', 'default', 25.0), ('auto', 'cache', 24.0),
+                                                   ('no-alloc', 'default', 400.0), ('bs58', 'default', 60000.0),
+                                                   ('five8', 'default', 100.0)]:
+                        if backend == 'five8' and size not in (32, 64):
+                            continue
+                        if backend in ('no-alloc', 'bs58') and size > 65536:
+                            continue
+                        warm = max(1.0, scale * size)
+                        rows.append(dict(
+                            platform='m5', cache=policy, backend=backend, operation=operation,
+                            decoded_bytes=str(size), warm_ns=f'{warm}', process_min_ns=f'{warm * 0.95}',
+                            process_max_ns=f'{warm * 1.05}', clock='process CPU', copies='3',
+                            copy_min_ns=f'{warm * 0.98}', copy_max_ns=f'{warm * 1.02}', lto='fat',
+                            wasm_isa='', measurement_date='2026-12-02', source_commit='a' * 40,
+                        ))
+            data_path = root / 'm5.csv'
+            with data_path.open('w', newline='') as stream:
+                writer = csv.DictWriter(stream, fieldnames=list(rows[0].keys()))
+                writer.writeheader()
+                writer.writerows(rows)
+            sizes_default = self.sizes(root, {'auto': (2024, 3048, 0, 0), 'no-alloc': (1500, 1500, 0, 0)})
+            sizes_cache = self.sizes(root, {'auto': (2500, 3500, 0, 0)})
+            out_dir = root / 'rendered'
+            result = subprocess.run([
+                sys.executable, str(Path(__file__).with_name('render_current.py')),
+                '--data', str(data_path),
+                '--sizes', f'm5={sizes_default}', f'm5+cache={sizes_cache}',
+                '--output', str(out_dir),
+            ], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            svg_path = out_dir / 'm5-public.svg'
+            self.assertTrue(svg_path.is_file())
+            self.assertTrue((out_dir / 'public-tables.md').is_file())
+            svg_text = svg_path.read_text(encoding='utf-8')
+            svg_root = ET.fromstring(svg_text.encode('utf-8'))
+            self.assertEqual(svg_root.tag, '{http://www.w3.org/2000/svg}svg')
+            self.assertFalse(svg_root.findall('.//{http://www.w3.org/2000/svg}script'))
+            self.assertIn('0 – 128 KiB', svg_text)
+            self.assertIn('O(n log² n)', svg_text)
+            self.assertIn('O(n²)', svg_text)
+            self.assertIn('bs58 (O(n²)) exits', svg_text)
+
 
 if __name__ == '__main__':
     unittest.main()
