@@ -432,7 +432,7 @@ cargo llvm-cov nextest --locked --no-default-features --features check --test no
 Keep both reports outside the coverage target directory: the second command
 cleans the first command's build artifacts. Each row uploads its report(s)
 together with the `tests` flag. The fuzz reports use the `fuzz` flag.
-[codecov.yml](codecov.yml) waits for five `tests` uploads and twelve `fuzz` uploads.
+[codecov.yml](codecov.yml) waits for five `tests` uploads and nine `fuzz` uploads.
 
 Runtime feature detection still selects instructions supported by the host;
 `target-cpu=generic` does not force a scalar or SSE4.1 fallback. Direct kernel
@@ -496,9 +496,9 @@ runs cancel a run in progress. Dispatch inputs: `run_nightly` (boolean),
 
 | Job | Checks | Platforms | Trigger |
 | --- | --- | --- | --- |
-| `isa_smoke` | Replays 24 fixed encode/decode/Base58Check inputs with ASan and debug assertions under AVX2 and SSE4.1 ceilings, cache off/on; checks the selected ceiling; no mutations or coverage uploads | One x86-64 Linux job, generic CPU | All |
+| `isa_smoke` | Replays 32 fixed encode/decode/Base58Check/mul inputs with ASan and debug assertions under AVX2 and SSE4.1 ceilings, cache off/on; checks the selected ceiling; no mutations or coverage uploads | One x86-64 Linux job, generic CPU | All |
 | `corpus_snapshot` | Validates the head of `fuzz-corpus` and pins its revision | x86-64 Linux | All |
-| `fuzz_coverage` | Replays seeds and the pinned corpus with ASan, without mutation, and exports source coverage; three solo encode lanes and one shared decode/check lane per row; uploads to Codecov on pushes and same-repository pull requests | x86-64 Linux, generic CPU, cache off and on; arm64 Linux, generic CPU, cache on; all six targets across four lanes | All |
+| `fuzz_coverage` | Replays seeds and the pinned corpus with ASan, without mutation, and exports source coverage; two solo encode lanes and one shared decode/check/mul lane per row; uploads to Codecov on pushes and same-repository pull requests | x86-64 Linux, generic CPU, cache off and on; arm64 Linux, generic CPU, cache on; all six targets across three lanes | All |
 | `nightly` | Mutation campaigns seeded by the run ID, with debug assertions and overflow checks, and value profile in the cache rows; writes provenance and uploads the campaign | x86-64 and arm64 Linux, generic CPU, cache off and on | Schedule; dispatch with `run_nightly` |
 | `minimize` | Keeps the seeds and the pinned corpus, and merges in the campaign inputs that add coverage beyond them in its build | Same as `nightly` | Schedule; dispatch with `run_nightly` |
 | `candidate_smoke` | Replays the seeds and the union of the four merged sets with ASan | Same rows as `fuzz_coverage` | Schedule; dispatch with `run_nightly` |

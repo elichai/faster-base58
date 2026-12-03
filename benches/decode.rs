@@ -32,7 +32,7 @@ const DECODERS: &[(&str, DecodeFn, usize)] = &[
     ),
     (
         "batched",
-        |s, out| faster_base58::internals::decode_batched(s, out).unwrap(),
+        |s, out| faster_base58::internals::decode_batched(s.as_bytes(), out).unwrap(),
         QUADRATIC_MAX,
     ),
     (
@@ -48,44 +48,44 @@ const DECODERS: &[(&str, DecodeFn, usize)] = &[
     ),
     (
         "dc",
-        |s, out| faster_base58::internals::decode_karatsuba(s, out).unwrap(),
+        |s, out| faster_base58::internals::decode_karatsuba(s.as_bytes(), out).unwrap(),
         usize::MAX,
     ),
     (
         "ntt",
-        |s, out| faster_base58::internals::decode_ntt(s, out).unwrap(),
+        |s, out| faster_base58::internals::decode_ntt(s.as_bytes(), out).unwrap(),
         usize::MAX,
     ),
     (
         "ntt-cached",
-        |s, out| faster_base58::internals::decode_ntt_cached(s, out).unwrap(),
+        |s, out| faster_base58::internals::decode_ntt_cached(s.as_bytes(), out).unwrap(),
         usize::MAX,
     ),
     (
         "ntt-portable",
-        |s, out| faster_base58::internals::decode_ntt_portable(s, out).unwrap(),
+        |s, out| faster_base58::internals::decode_ntt_portable(s.as_bytes(), out).unwrap(),
         usize::MAX,
     ),
     (
         "dc-malachite",
-        |s, out| malachite::decode_malachite(s, out).unwrap(),
+        |s, out| malachite::decode_malachite(s.as_bytes(), out).unwrap(),
         usize::MAX,
     ),
-    // Above 5632 characters (about 4 KiB) these call `decode`.
+    // Supported through `MATRIX_DECODE_MAX_CHARS` (5,632) significant characters.
     (
         "matrix",
-        |s, out| faster_base58::internals::decode_matrix(s, out).unwrap(),
+        |s, out| faster_base58::internals::decode_matrix(s.as_bytes(), out).unwrap(),
         MATRIX_MAX,
     ),
     (
         "matrix-portable",
-        |s, out| faster_base58::internals::decode_matrix_portable(s, out).unwrap(),
+        |s, out| faster_base58::internals::decode_matrix_portable(s.as_bytes(), out).unwrap(),
         MATRIX_MAX,
     ),
 ];
 
-/// The matrix decoders only call `decode` above 4 KiB; time that once.
-const MATRIX_MAX: usize = 32 * 1024;
+/// Largest decoded size whose Base58 encoding fits in `MATRIX_DECODE_MAX_CHARS` (5,632).
+const MATRIX_MAX: usize = 4096;
 
 /// Quadratic decoders take seconds per iteration above this decoded size.
 const QUADRATIC_MAX: usize = 32 * 1024;

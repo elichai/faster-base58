@@ -7,7 +7,7 @@
 //! value passes only if its error is a multiple of all three primes, a product above 2^182.
 //! An error `c * b^i * (b^t - 1)` with `0 < |c| < p` and `0 < t < q` never is.
 
-use super::scalar::ALPHABET;
+use super::scalar::DIGIT;
 
 const PRIMES: [u64; 3] = [
     0x1E6C_D9F1_903F_19EF,
@@ -23,9 +23,9 @@ pub fn matches(data: &[u8], text: &[u8]) -> bool {
     let value = data[zeros..]
         .iter()
         .fold([0; 3], |r, &byte| step(r, 256, byte.into()));
-    let digits = text[ones..].iter().try_fold([0; 3], |r, c| {
-        let digit = ALPHABET.iter().position(|a| a == c)?;
-        Some(step(r, 58, digit as u64))
+    let digits = text[ones..].iter().try_fold([0; 3], |r, &c| {
+        let digit = DIGIT[usize::from(c)];
+        (digit < 58).then(|| step(r, 58, u64::from(digit)))
     });
     zeros == ones && digits == Some(value)
 }

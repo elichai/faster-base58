@@ -22,7 +22,7 @@ fn encode(input: &[u8], output: &mut [u8]) -> Result<usize, faster_base58::Buffe
     faster_base58::Base58::bitcoin().encode(input).onto(output).map(str::len)
 }
 #[cfg(all(any(size_backend = "auto", size_backend = "no-alloc"), not(size_direction = "encode")))]
-fn decode(input: &str, output: &mut [u8]) -> Result<usize, faster_base58::Error> {
+fn decode(input: &[u8], output: &mut [u8]) -> Result<usize, faster_base58::Error> {
     faster_base58::Base58::bitcoin().decode(input).onto(output).map(|bytes| bytes.len())
 }
 backend!("batched", faster_base58::internals::encode_batched, faster_base58::internals::decode_batched);
@@ -48,7 +48,7 @@ fn encode_ntt_same_leaves(input: &[u8], output: &mut [u8]) -> Result<usize, fast
 }
 
 #[cfg(all(any(size_backend = "ntt-same-owned", size_backend = "ntt-same-cached"), not(size_direction = "encode")))]
-fn decode_ntt_same_leaves(input: &str, output: &mut [u8]) -> Result<usize, faster_base58::Error> {
+fn decode_ntt_same_leaves(input: &[u8], output: &mut [u8]) -> Result<usize, faster_base58::Error> {
     faster_base58::internals::decode_ntt_same_leaves(input, output, cfg!(size_backend = "ntt-same-cached"))
 }
 
@@ -91,7 +91,7 @@ pub unsafe extern "C" fn size_decode(
     #[cfg(size_backend = "empty")]
     return black_box((input.len(), output.len())).0;
     #[cfg(not(size_backend = "empty"))]
-    decode(input, output).unwrap_or(usize::MAX)
+    decode(input.as_bytes(), output).unwrap_or(usize::MAX)
 }
 
 macro_rules! repeat {
@@ -130,8 +130,6 @@ pub unsafe extern "C" fn size_repeat_decode_prevalidated(
     iterations: usize,
 ) -> usize {
     let input = unsafe { std::slice::from_raw_parts(input, input_len) };
-    // SAFETY: UTF-8 and input immutability are part of this export's caller contract.
-    let input = unsafe { std::str::from_utf8_unchecked(input) };
     let output = unsafe { std::slice::from_raw_parts_mut(output, output_len) };
     let mut result = 0;
     for _ in 0..iterations {

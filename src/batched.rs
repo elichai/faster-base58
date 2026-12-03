@@ -11,8 +11,7 @@ use crate::common::{BASE, DIGITS, DecodeError, UNROLL_PAIRED, chunks, invalid, s
 /// Returns [`crate::Error::InvalidCharacter`] for a byte outside the alphabet, or
 /// [`crate::Error::BufferTooSmall`] if `output` cannot hold the decoded bytes.
 #[cfg(any(test, feature = "__internals", kani))]
-pub fn decode_batched(input: &str, output: &mut [u8]) -> Result<usize, crate::Error> {
-    let input = input.as_bytes();
+pub fn decode_batched(input: &[u8], output: &mut [u8]) -> Result<usize, crate::Error> {
     let (_, digits) = crate::common::split_zeros(input);
     Ok(decode_parts(input, digits, output)?)
 }

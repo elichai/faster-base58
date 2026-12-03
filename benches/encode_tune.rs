@@ -65,10 +65,15 @@ fn main() {
         "batched".into(),
         Box::new(|d, o| encode_batched(d, o).unwrap()),
     )];
-    configs.push((
-        "matrix".into(),
-        Box::new(|d, o| encode_matrix(d, o).unwrap()),
-    ));
+    if sizes
+        .iter()
+        .all(|&size| size <= faster_base58::internals::MATRIX_ENCODE_MAX_BYTES)
+    {
+        configs.push((
+            "matrix".into(),
+            Box::new(|d, o| encode_matrix(d, o).unwrap()),
+        ));
+    }
     for &&(name, f) in &backends {
         for &leaf in &leaves {
             for &kind in &kinds {

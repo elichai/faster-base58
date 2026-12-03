@@ -39,7 +39,7 @@ fn check(input: &[u8], selector: usize) {
         faster_base58::Base58::bitcoin().decode(text).into_vec(),
         Ok(input.to_vec())
     );
-    assert_eq!(scalar::decode(text), Some(Ok(input.to_vec())));
+    assert_eq!(scalar::decode(text.as_bytes()), Some(Ok(input.to_vec())));
     let zeros = input.iter().take_while(|&&byte| byte == 0).count();
     assert_eq!(want.iter().take_while(|&&byte| byte == b'1').count(), zeros);
     assert!(want.len() <= faster_base58::Base58::bitcoin().max_encoded_len(input.len()));
@@ -108,7 +108,7 @@ proptest! {
         // 58^21 < 2^128; the zero prefix does not change the numeric value.
         let text: String = std::iter::repeat_n('1', zeros)
             .chain(digits.into_iter().map(|d| scalar::ALPHABET[d as usize] as char)).collect();
-        let input = scalar::decode(&text).unwrap().unwrap();
+        let input = scalar::decode(text.as_bytes()).unwrap().unwrap();
         assert_eq!(scalar::encode(&input).unwrap(), text.as_bytes());
         check(&input, capacity);
     }
@@ -123,7 +123,7 @@ proptest! {
         text.insert(index, invalid);
         // A later, different invalid UTF-8 character must not change the first index.
         text.push('🦀');
-        assert_eq!(scalar::decode(&text), Some(Err(index)));
+        assert_eq!(scalar::decode(text.as_bytes()), Some(Err(index)));
         for decode in DECODERS {
             let mut output = vec![0xA5; text.len() + 2];
             assert_eq!(decode(&text, &mut output[1..1 + text.len()]), Err(Error::InvalidCharacter { index }));

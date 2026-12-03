@@ -45,7 +45,7 @@ impl Ntt {
 /// Returns [`Error::InvalidCharacter`] for a byte outside the alphabet, or
 /// [`Error::BufferTooSmall`] if `output` cannot hold the decoded bytes.
 pub fn decode_ntt_with(
-    input: &str,
+    input: &[u8],
     output: &mut [u8],
     cached: bool,
     threshold: usize,
@@ -73,7 +73,7 @@ pub fn decode_ntt_with(
 /// # Errors
 /// Returns the same invalid-character and insufficient-buffer errors as
 /// [`cached::decode_ntt_cached`].
-pub fn decode_ntt_portable(input: &str, output: &mut [u8]) -> Result<usize, Error> {
+pub fn decode_ntt_portable(input: &[u8], output: &mut [u8]) -> Result<usize, Error> {
     dc::decode_with_leaf::<dc::BestLeaf>(input, output, &mut Ntt::new(Kernels::portable()))
 }
 
@@ -123,6 +123,87 @@ pub fn encode_radix_portable(input: &[u8], output: &mut [u8]) -> Result<usize, B
     let (zeros, x) = encode::split_zeros(input);
     super::radix::encode_with(zeros, x, output, Kernels::portable())
         .unwrap_or_else(|| encode_ntt_portable(input, output))
+}
+
+/// Direct NTT multiplication `out = a * b` for differential fuzzing and tests.
+///
+/// Requires `out.len() == a.len() + b.len()`. Allocates exact garbage-filled scratch so
+/// sanitizers catch scratch overruns. Setting `max_log` below the product's transform log
+/// exercises the recursive split path on small operands.
+pub fn ntt_mul(
+    out: &mut [u64],
+    a: &[u64],
+    b: &[u64],
+    cached: bool,
+    portable: bool,
+    prepare: bool,
+    max_log: Option<u32>,
+) {
+    use crate::dc::Multiplier as _;
+
+    assert_eq!(out.len(), a.len() + b.len());
+    if a.is_empty() || b.is_empty() {
+        out.fill(0);
+        return;
+    }
+    let kernels = if portable {
+        Kernels::portable()
+    } else {
+        Kernels::best()
+    };
+    let mut ntt = Ntt::with_cache(cached, kernels);
+    ntt.threshold = 1;
+    ntt.prepared_threshold = 1;
+    if let Some(cap) = max_log {
+        ntt.max_log = cap.clamp(5, super::tables::MAX_LOG);
+    }
+    ntt.prepare(out.len());
+    let mut scratch = alloc::vec![0xDEAD_BEEF_CAFE_BABEu64; ntt.scratch_len(a.len().max(b.len()))];
+    if prepare {
+        ntt.prepare_power(0, b, out.len());
+        ntt.mul_power(out, a, 0, b, &mut scratch);
+    } else {
+        ntt.mul(out, a, b, &mut scratch);
+    }
+}
+
+/// Direct wrapped NTT multiplication `out = a * b mod (β^L - 1)` for `L = out.len()`.
+///
+/// Requires `L.is_power_of_two() && L >= 4` and `2 * L <= 1 << MAX_LOG`. Both all-zero and
+/// all-`u64::MAX` represent zero modulo `β^L - 1`.
+pub fn ntt_mul_wrapped(
+    out: &mut [u64],
+    a: &[u64],
+    b: &[u64],
+    cached: bool,
+    portable: bool,
+    prepare: bool,
+) {
+    use crate::dc::Multiplier as _;
+
+    let l = out.len();
+    let max_l = 1usize << (super::tables::MAX_LOG - 1);
+    assert!(
+        l.is_power_of_two() && (4..=max_l).contains(&l),
+        "wrapped length {l} must be a power of two in 4..={max_l}"
+    );
+    let kernels = if portable {
+        Kernels::portable()
+    } else {
+        Kernels::best()
+    };
+    let mut ntt = Ntt::with_cache(cached, kernels);
+    ntt.threshold = 1;
+    ntt.prepared_threshold = 1;
+    ntt.prepare(l);
+    let mut scratch =
+        alloc::vec![0xDEAD_BEEF_CAFE_BABEu64; ntt.wrapped_scratch_len(l, a.len().max(b.len()))];
+    if prepare && b.len() <= l {
+        ntt.prepare_power(0, b, l);
+        ntt.mul_power_wrapped(out, a, 0, b, &mut scratch);
+    } else {
+        ntt.mul_wrapped(out, a, b, &mut scratch);
+    }
 }
 
 #[cfg(feature = "__internals")]

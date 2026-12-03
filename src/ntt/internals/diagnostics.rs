@@ -8,7 +8,7 @@ use super::*;
 /// Returns [`Error::InvalidCharacter`] for a byte outside the alphabet, or
 /// [`Error::BufferTooSmall`] if `output` cannot hold the decoded bytes.
 pub fn decode_ntt_same_leaves(
-    input: &str,
+    input: &[u8],
     output: &mut [u8],
     cached: bool,
 ) -> Result<usize, Error> {

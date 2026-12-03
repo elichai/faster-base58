@@ -28,7 +28,7 @@ use rand_xoshiro::Xoshiro256PlusPlus;
 use rand_xoshiro::rand_core::{Rng, SeedableRng};
 
 type Arm<'a> = (String, Box<dyn FnMut() -> usize + 'a>);
-type Decode = fn(&str, &mut [u8]) -> Result<usize, faster_base58::Error>;
+type Decode = fn(&[u8], &mut [u8]) -> Result<usize, faster_base58::Error>;
 type Encode = fn(&[u8], &mut [u8]) -> Result<usize, faster_base58::BufferTooSmall>;
 
 const CODEC_SIZES: [usize; 27] = [
@@ -117,9 +117,16 @@ fn decode_mode() {
         let mut out = vec![0u8; size];
         let mut arms: Vec<Arm> = Vec::new();
         for (name, f) in backends {
-            assert_eq!(f(&text, &mut out).unwrap(), size, "{name} at {size} bytes");
+            if name == "matrix" && text.len() > faster_base58::internals::MATRIX_DECODE_MAX_CHARS {
+                continue;
+            }
+            assert_eq!(
+                f(text.as_bytes(), &mut out).unwrap(),
+                size,
+                "{name} at {size} bytes"
+            );
             assert_eq!(out, data, "{name} at {size} bytes");
-            let (text, mut out) = (text.as_str(), vec![0u8; size]);
+            let (text, mut out) = (text.as_bytes(), vec![0u8; size]);
             arms.push((
                 name.into(),
                 Box::new(move || f(black_box(text), &mut out).unwrap()),
@@ -146,6 +153,9 @@ fn encode_mode() {
         ];
         let mut arms: Vec<Arm> = Vec::new();
         for (name, f) in backends {
+            if name == "matrix" && size > faster_base58::internals::MATRIX_ENCODE_MAX_BYTES {
+                continue;
+            }
             let mut out = vec![0u8; cap];
             let got = f(&data, &mut out).unwrap();
             assert_eq!(out[..got], want[..], "{name} at {size} bytes");
@@ -175,11 +185,11 @@ fn ntt_mode() {
         for (i, (t, p)) in grid.into_iter().enumerate() {
             let mut out = vec![0u8; size];
             assert_eq!(
-                decode_ntt_with(&text, &mut out, cached, t, p).unwrap(),
+                decode_ntt_with(text.as_bytes(), &mut out, cached, t, p).unwrap(),
                 size
             );
             assert_eq!(out, data, "T={t} P={p} at {size} bytes");
-            let text = text.as_str();
+            let text = text.as_bytes();
             let name = if i == 0 {
                 format!("ref T={t} P={p}")
             } else {

@@ -4,8 +4,8 @@
 validator. The orphan `fuzz-corpus` branch owns only validated, content-addressed
 inputs under `corpora/<target>/<sha256>` and run provenance under `runs/`.
 
-The six supported targets are `encode_all`, `decode_all`, `check_all`,
-`encode_full_width`, `encode_radix_full_width`, and `decode_full_width`. A corpus item is shared by
+The six supported targets are `encode_all`, `decode_all`, `check_all`, `mul_all`,
+`encode_full_width`, and `decode_full_width`. A corpus item is shared by
 input format, not by machine.
 Its provenance records the architecture, target CPU, feature set, toolchain,
 sanitizer, duration, and source commit that found it. CI replays one pinned
@@ -14,9 +14,15 @@ matrix. Profile data is never merged across those configurations.
 
 The branch holds a coverage-selected corpus, not every input that a campaign
 found. Nightly fuzzing writes artifacts only; its campaigns check debug
-assertions and overflow, and the cache rows add libFuzzer's value profile.
-Campaigns start from all deterministic seeds plus at most 16 stored inputs per
-target. Selection ranks SHA-256 hashes of the run ID, target and content digest,
+assertions and overflow, and the cache rows add libFuzzer's value profile on the
+direct targets (`encode_all`, `decode_all`, `check_all`, `mul_all`). The structured
+full-width targets omit compare tracing (`--no-trace-compares`) and
+`-use_value_profile=1` because compare hooks inside expanded periodic/SplitMix64
+arithmetic loops add 5–7× overhead without guiding payload mutations, while
+libFuzzer's 8-bit edge counters stay enabled. Campaigns start from all
+deterministic seeds plus at most 16 stored inputs per general target and at most
+4 per full-width target. Selection ranks SHA-256 hashes of the run ID, target and
+content digest,
 so it is reproducible and varies with the run ID. Loading the entire store
 can exhaust the nightly job timeout before mutation: libFuzzer checks
 `max_total_time` only after initial corpus loading. Every campaign must report
@@ -30,7 +36,7 @@ libFuzzer's `-merge=1` with the seeds and the stored corpus as the initial
 corpus, which the merge keeps whole. A new input stays when it adds a coverage
 feature, an edge-counter bucket, that the initial corpus and smaller inputs do
 not reach in that build. The nightly and `minimize` builds are x86-64 and
-AArch64, generic CPU, cache off and on; the three full-width targets use the
+AArch64, generic CPU, cache off and on; the two full-width targets use the
 `full-width` feature and `check_all` requires `check`. Inputs are architecture-independent bytes, so the
 candidate is the union of the four results. `candidate_smoke` replays all of it
 with ASan in the three `fuzz_coverage` configurations: x86-64 with cache off and
@@ -62,8 +68,8 @@ on the branch. Pull requests cannot publish a corpus.
 
 Coverage reports exclude tests, fuzz harnesses, dependencies, and diagnostic
 helpers. In the [fuzz corpus workflow](../.github/workflows/fuzz-corpus.yml),
-`fuzz_coverage` runs four lanes per configuration (three solo encode lanes and
-one lane bundling `check_all`, `decode_all`, and `decode_full_width`). Each replays the seeds
+`fuzz_coverage` runs three lanes per configuration (two solo encode lanes and
+one lane bundling `check_all`, `decode_all`, `decode_full_width`, and `mul_all`). Each replays the seeds
 and the pinned corpus with ASan, without mutation, and exports LCOV, so the same
 replay checks correctness and measures coverage. The Malachite and bs58 oracles
 are built without coverage or debug instrumentation. In the

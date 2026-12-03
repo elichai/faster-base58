@@ -32,14 +32,29 @@ pub use crate::encode::matrix::internals::{
 };
 pub use crate::encode::{Leaves, encode_batched, encode_tuned};
 pub use crate::matrix::internals::{decode_matrix, decode_matrix_portable};
-pub use crate::mul::{ifma_threshold, mul_with, scratch_len};
+pub use crate::mul::{fold_wrapped, ifma_threshold, mul_with, scratch_len};
+
+/// Significant-byte range for general matrix encoding (`encode_matrix`).
+pub const MATRIX_ENCODE_MIN_BYTES: usize = crate::encode::matrix::entry::MATRIX_MIN;
+/// Maximum significant bytes supported by general matrix encoding.
+pub const MATRIX_ENCODE_MAX_BYTES: usize = crate::encode::matrix::entry::MAX_INPUT;
+/// Significant-character threshold below which `decode_matrix` uses the batched kernel.
+pub const MATRIX_DECODE_MIN_CHARS: usize = crate::matrix::entry::MATRIX_MIN;
+/// Maximum significant characters supported by general matrix decoding.
+pub const MATRIX_DECODE_MAX_CHARS: usize = crate::matrix::entry::MAX_INPUT;
+
+/// Significant-character threshold above which divide-and-conquer decoding splits.
+#[must_use]
+pub fn dc_decode_min_digits() -> usize {
+    crate::dc::min_digits()
+}
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 pub use crate::mul_ifma::{avx512::mul as ifma_mul, scratch_len as ifma_scratch_len};
 pub use crate::no_alloc::encode as encode_no_alloc;
 pub use crate::ntt::internals::{
     cached::{decode_ntt_cached, encode_ntt_cached},
     decode_ntt_portable, decode_ntt_with, encode_ntt_portable, encode_ntt_with, encode_radix,
-    encode_radix_portable,
+    encode_radix_portable, ntt_mul, ntt_mul_wrapped,
     owned::{decode_ntt, encode_ntt},
 };
 #[cfg(feature = "__internals")]
@@ -58,6 +73,6 @@ pub use crate::{
 /// # Errors
 /// Returns [`crate::Error::InvalidCharacter`] for a byte outside the alphabet, or
 /// [`crate::Error::BufferTooSmall`] if `output` cannot hold the decoded bytes.
-pub fn decode_no_alloc(input: &str, output: &mut [u8]) -> Result<usize, crate::Error> {
-    Ok(crate::no_alloc::decode(input.as_bytes(), output)?)
+pub fn decode_no_alloc(input: &[u8], output: &mut [u8]) -> Result<usize, crate::Error> {
+    Ok(crate::no_alloc::decode(input, output)?)
 }

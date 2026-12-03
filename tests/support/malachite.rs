@@ -19,7 +19,7 @@ use faster_base58::internals::{Leaves, Multiplier, decode_with, encode_tuned, if
 use faster_base58::{BufferTooSmall, Error};
 
 /// Like [`faster_base58::internals::decode_karatsuba`], but multiplies with malachite-nz.
-pub fn decode_malachite(input: &str, output: &mut [u8]) -> Result<usize, Error> {
+pub fn decode_malachite(input: &[u8], output: &mut [u8]) -> Result<usize, Error> {
     decode_with(input, output, &mut Malachite::default())
 }
 

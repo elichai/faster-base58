@@ -45,16 +45,15 @@ doc = false
 bench = false
 
 [[bin]]
-name = "encode_full_width"
-path = "fuzz_targets/encode_full_width.rs"
-required-features = ["full-width"]
+name = "mul_all"
+path = "fuzz_targets/mul_all.rs"
 test = false
 doc = false
 bench = false
 
 [[bin]]
-name = "encode_radix_full_width"
-path = "fuzz_targets/encode_radix_full_width.rs"
+name = "encode_full_width"
+path = "fuzz_targets/encode_full_width.rs"
 required-features = ["full-width"]
 test = false
 doc = false

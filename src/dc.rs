@@ -48,7 +48,7 @@ pub(crate) fn min_digits() -> usize {
 /// Returns [`Error::InvalidCharacter`] for a byte outside the alphabet, or
 /// [`Error::BufferTooSmall`] if `output` cannot hold the decoded bytes.
 #[cfg(any(test, feature = "__internals", kani))]
-pub fn decode(input: &str, output: &mut [u8]) -> Result<usize, Error> {
+pub fn decode(input: &[u8], output: &mut [u8]) -> Result<usize, Error> {
     decode_with(input, output, &mut Karatsuba)
 }
 
@@ -273,7 +273,7 @@ pub(crate) type BestLeaf = core::cfg_select! {
 /// Returns the same invalid-character and insufficient-buffer errors as [`decode`].
 #[cfg(any(test, feature = "__internals", kani))]
 pub fn decode_with(
-    input: &str,
+    input: &[u8],
     output: &mut [u8],
     m: &mut impl Multiplier,
 ) -> Result<usize, Error> {
@@ -283,11 +283,10 @@ pub fn decode_with(
 /// [`decode_with`], with leaves converted by `L`.
 #[cfg(any(test, feature = "__internals", kani))]
 pub(crate) fn decode_with_leaf<L: DecodeLeaf>(
-    input: &str,
+    input: &[u8],
     output: &mut [u8],
     m: &mut impl Multiplier,
 ) -> Result<usize, Error> {
-    let input = input.as_bytes();
     let (zeros, digits) = split_zeros(input);
     let result = if digits.len() <= min_digits() {
         crate::batched::decode_parts(input, digits, output)
@@ -1007,7 +1006,7 @@ mod tests {
             let s = random_string(&mut rng, len);
             for mut m in [Checked::new(), Checked::preparing()] {
                 let mut out = vec![0; len];
-                let n = decode_with(&s, &mut out, &mut m).unwrap();
+                let n = decode_with(s.as_bytes(), &mut out, &mut m).unwrap();
                 assert_eq!(Ok(out[..n].to_vec()), decode_vec(decode, &s), "len {len}");
                 assert!(m.calls > 0, "len {len}: no multiplications");
                 assert!(
@@ -1041,12 +1040,12 @@ mod tests {
         let invalid = format!("{s}0");
         let mut m = Checked::new();
         assert_eq!(
-            decode_with(&s, &mut [0; 1], &mut m),
+            decode_with(s.as_bytes(), &mut [0; 1], &mut m),
             Err(Error::BufferTooSmall)
         );
         let at = s.len();
         assert_eq!(
-            decode_with(&invalid, &mut vec![0; at], &mut m),
+            decode_with(invalid.as_bytes(), &mut vec![0; at], &mut m),
             Err(Error::InvalidCharacter { index: at })
         );
         assert_eq!(
@@ -1064,7 +1063,7 @@ mod tests {
             let s = format!("2{}", "1".repeat(d - 1));
             let want = decode_vec(decode_batched, &s).unwrap();
             let mut out = vec![0; want.len()];
-            assert_eq!(decode(&s, &mut out), Ok(want.len()), "{d} digits");
+            assert_eq!(decode(s.as_bytes(), &mut out), Ok(want.len()), "{d} digits");
             assert_eq!(out, want);
         }
     }

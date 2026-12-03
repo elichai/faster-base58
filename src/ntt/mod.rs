@@ -1390,7 +1390,7 @@ mod tests {
             ..scalar_ntt(Kernels::best())
         };
         let mut out = vec![0; s.len()];
-        let n = dc::decode_with(&s, &mut out, &mut ntt).unwrap();
+        let n = dc::decode_with(s.as_bytes(), &mut out, &mut ntt).unwrap();
         assert_eq!(Ok(out[..n].to_vec()), decode_vec(crate::dc::decode, &s));
     }
 
@@ -1544,7 +1544,10 @@ mod tests {
                 ..Ntt::with_cache(cached, Kernels::best())
             };
             let mut out = vec![0; input.len()];
-            assert_eq!(dc::decode_with(text, &mut out, &mut ntt), Ok(input.len()));
+            assert_eq!(
+                dc::decode_with(text.as_bytes(), &mut out, &mut ntt),
+                Ok(input.len())
+            );
             assert_eq!(out, input);
             assert!(ntt.owned.is_none(), "decode cached={cached}");
             #[cfg(feature = "cache")]
@@ -1574,7 +1577,10 @@ mod tests {
             let input = "z".repeat(len);
             let want = decode_vec(crate::decode_malachite, &input).unwrap();
             let mut out = vec![0; want.len()];
-            assert_eq!(dc::decode_with(&input, &mut out, &mut ntt), Ok(want.len()));
+            assert_eq!(
+                dc::decode_with(input.as_bytes(), &mut out, &mut ntt),
+                Ok(want.len())
+            );
             assert_eq!(out, want);
         }
     }
@@ -2099,7 +2105,7 @@ mod tests {
                 used: 0,
                 power_points: 0,
             };
-            dc::decode_with(&s, &mut vec![0; len], &mut m).unwrap();
+            dc::decode_with(s.as_bytes(), &mut vec![0; len], &mut m).unwrap();
             assert!(m.prepared >= m.used, "len {len}: tables too small");
             // Prepared powers take less than 12 L bytes while the longest product
             // fits the tables.

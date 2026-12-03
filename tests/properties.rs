@@ -90,7 +90,7 @@ proptest! {
     #[test]
     fn malformed_utf8_strings_report_first_bad_byte(data in prop::collection::vec(any::<u8>(), 0..2049), capacity in any::<usize>()) {
         // The public backends accept &str. Invalid UTF-8 is outside that API's domain.
-        check_decode(&String::from_utf8_lossy(&data), capacity);
+        check_decode(&data, capacity);
     }
 
     #[test]
@@ -134,10 +134,9 @@ fn large_ntt_decode_matches_independent_reference() {
     let len = (1 << 20) + 1;
     let data: Vec<u8> = (0..len).map(|i| (i * 73 + 1) as u8).collect();
     let text = support::reference::encode(&data);
-    let text = std::str::from_utf8(&text).unwrap();
     for decode in [internals::decode_ntt, internals::decode_ntt_cached] {
         let mut output = vec![0xa5; len + 1];
-        assert_eq!(decode(text, &mut output[..len]), Ok(len));
+        assert_eq!(decode(&text, &mut output[..len]), Ok(len));
         assert_eq!(&output[..len], &data);
         assert_eq!(output[len], 0xa5);
     }
@@ -193,21 +192,22 @@ fn tuned_backends_match_bs58() {
             }
         }
         // min=0 sends even empty/all-zero input directly to the matrix conversion.
-        for min in [0, 1, usize::MAX] {
-            let mut out = vec![0; want.len()];
-            assert_eq!(
-                internals::encode_matrix_with(&data, &mut out, min),
-                Ok(want.len())
-            );
-            assert_eq!(out, want);
+        if support::significant_bytes(&data) <= internals::MATRIX_ENCODE_MAX_BYTES {
+            for min in [0, 1, usize::MAX] {
+                let mut out = vec![0; want.len()];
+                assert_eq!(
+                    internals::encode_matrix_with(&data, &mut out, min),
+                    Ok(want.len())
+                );
+                assert_eq!(out, want);
+            }
         }
-        let text = std::str::from_utf8(&want).unwrap();
         for cached in [false, true] {
             for threshold in [0, 1, usize::MAX] {
                 for prepared in [0, 1, usize::MAX] {
                     let mut out = vec![0; data.len()];
                     assert_eq!(
-                        internals::decode_ntt_with(text, &mut out, cached, threshold, prepared),
+                        internals::decode_ntt_with(&want, &mut out, cached, threshold, prepared),
                         Ok(data.len())
                     );
                     assert_eq!(out, data);
@@ -227,6 +227,50 @@ fn tuning_preconditions_reject_invalid_values() {
             (Leaves::Matrix, 1025),
         ] {
             std::panic::catch_unwind(|| encode(&[], &mut [], 0, leaf, leaves)).unwrap_err();
+        }
+    }
+    std::panic::catch_unwind(|| {
+        let data = vec![1; internals::MATRIX_ENCODE_MAX_BYTES + 1];
+        let mut out = vec![0; faster_base58::Base58::bitcoin().max_encoded_len(data.len())];
+        let _ = internals::encode_matrix_with(&data, &mut out, 0);
+    })
+    .unwrap_err();
+}
+
+#[test]
+fn ntt_mul_and_wrapped_hooks_match_mul_with() {
+    let cases: [(&[u64], &[u64]); 3] = [
+        (&[], &[1, 2, 3, 4]),
+        (&[u64::MAX; 4], &[u64::MAX; 4]),
+        (&[0x1234_5678_9abc_def0; 20], &[0xfedc_ba98_7654_3210; 20]),
+    ];
+    for (a, b) in cases {
+        let mut want = vec![0u64; a.len() + b.len()];
+        let mut scratch = vec![0u64; internals::scratch_len(a.len().max(b.len()))];
+        internals::mul_with(&mut want, a, b, &mut scratch, internals::ifma_threshold());
+        for cached in [false, true] {
+            for portable in [false, true] {
+                for prepare in [false, true] {
+                    for max_log in [None, Some(5)] {
+                        let mut got = vec![0xA5A5_A5A5_A5A5_A5A5u64; want.len()];
+                        internals::ntt_mul(&mut got, a, b, cached, portable, prepare, max_log);
+                        assert_eq!(got, want);
+                    }
+                    for wrap_len in [4usize, 16] {
+                        let mut want_w = vec![0u64; wrap_len];
+                        internals::fold_wrapped(&mut want_w, &want);
+                        if want_w.iter().all(|&x| x == u64::MAX) {
+                            want_w.fill(0);
+                        }
+                        let mut got_w = vec![0xA5A5_A5A5_A5A5_A5A5u64; wrap_len];
+                        internals::ntt_mul_wrapped(&mut got_w, a, b, cached, portable, prepare);
+                        if got_w.iter().all(|&x| x == u64::MAX) {
+                            got_w.fill(0);
+                        }
+                        assert_eq!(got_w, want_w);
+                    }
+                }
+            }
         }
     }
 }

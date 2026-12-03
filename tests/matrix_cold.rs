@@ -14,9 +14,9 @@ use rand_xoshiro::rand_core::{Rng, SeedableRng};
 
 const ALPHABET: &[u8; 58] = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
 
-fn decode(f: fn(&str, &mut [u8]) -> Result<usize, Error>, s: &str) -> Vec<u8> {
+fn decode(f: fn(&[u8], &mut [u8]) -> Result<usize, Error>, s: &str) -> Vec<u8> {
     let mut out = vec![0; s.len()];
-    let n = f(s, &mut out).expect("valid");
+    let n = f(s.as_bytes(), &mut out).expect("valid");
     out.truncate(n);
     out
 }

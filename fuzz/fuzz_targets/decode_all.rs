@@ -9,7 +9,7 @@ use libfuzzer_sys::fuzz_target;
 mod isa;
 
 // Match the encoded-length budget of encode_all: currently 89,502 raw bytes.
-// Lossy UTF-8 conversion and the inserted NUL may produce longer strings.
+// Inserted invalid bytes or multi-byte UTF-8 sequences can extend it by 1-4 bytes.
 #[cfg(not(test))]
 const MAX_INPUT_BYTES: usize = faster_base58::Base58::bitcoin().max_encoded_len(64 * 1024 + 1);
 
@@ -64,22 +64,45 @@ fuzz_target!(init: isa::init(), |data: &[u8]| {
     }
     let selector = support::scalar::selector(data);
     check_decode_array_prefix(data, selector);
-    // The public decoder takes raw bytes; backend hooks take lossy `&str`.
-    support::check_decode_bytes(data, selector);
-    support::check_decode(&String::from_utf8_lossy(data), selector);
-    let mut valid: String = data
-        .iter()
-        .map(|&byte| support::ALPHABET[byte as usize % 58] as char)
-        .collect();
-    check_decode_array_prefix(valid.as_bytes(), selector);
-    support::check_decode(&valid, selector);
-    let at = selector % (valid.len() + 1);
-    // Include multi-byte invalid characters. The expected error is a byte offset,
-    // and the position can cover the complete input rather than only 0..255.
-    let invalid = ['\0', '0', 'O', 'I', 'l', 'é', '中', '🦀'][selector % 8];
-    valid.insert(at, invalid);
-    assert_eq!(support::oracle_decode(&valid), Err(at));
-    support::check_decode(&valid, selector);
+    // Feed raw bytes directly to every backend (no UTF-8 validation or lossy rewriting,
+    // so lone 0x80..=0xFF bytes reach every decoder).
+    let raw_want = support::oracle_decode(data);
+    support::fuzz_decode_as(data, &raw_want, selector);
+
+    // If `data` was already all valid Base58 digits, `raw_want` is `Ok` and every backend
+    // already decoded it; otherwise map bytes into the alphabet so every input exercises
+    // full valid conversions.
+    let mut valid = if raw_want.is_ok() {
+        data.to_vec()
+    } else {
+        let mapped: Vec<u8> = data
+            .iter()
+            .map(|&byte| support::ALPHABET[byte as usize % 58])
+            .collect();
+        check_decode_array_prefix(&mapped, selector);
+        support::fuzz_decode(&mapped, selector);
+        mapped
+    };
+
+    let at = (selector >> 4) % (valid.len() + 1);
+    // Include raw invalid bytes (0x00, 0x80, 0xFF) and multi-byte UTF-8 sequences;
+    // the expected error is the byte offset `at`. Use disjoint selector bits so every
+    // invalid byte/sequence sees exact, slack, and short-buffer capacities.
+    const INVALID: [&[u8]; 10] = [
+        b"\x00",
+        b"0",
+        b"O",
+        b"I",
+        b"l",
+        b"\x80",
+        b"\xff",
+        "é".as_bytes(),
+        "中".as_bytes(),
+        "🦀".as_bytes(),
+    ];
+    let bad = INVALID[(selector >> 8) % INVALID.len()];
+    valid.splice(at..at, bad.iter().copied());
+    support::fuzz_decode_as(&valid, &Err(at), selector.rotate_right(13));
 });
 
 #[cfg(test)]

@@ -140,7 +140,7 @@ proptest! {
             .chain(digits.into_iter().map(|digit| scalar::ALPHABET[digit as usize] as char))
             .collect();
         let expected = bs58::decode(&input).into_vec().unwrap();
-        if let Some(scalar) = scalar::decode(&input) {
+        if let Some(scalar) = scalar::decode(input.as_bytes()) {
             prop_assert_eq!(&expected, &scalar.unwrap());
         }
         check_decode(&input, &expected);

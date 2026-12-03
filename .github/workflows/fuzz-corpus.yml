@@ -49,7 +49,7 @@ jobs:
       - run: sudo apt-get install -y libz3-4 libedit2 libffi8 libzstd1 zlib1g
       - uses: ./.github/actions/nightly-toolchain
       - uses: ./.github/actions/setup-clang23
-      - run: cargo install --locked cargo-fuzz --version ${{ env.CARGO_FUZZ_VERSION }}
+      - run: env -u RUSTC_WRAPPER cargo install --locked cargo-fuzz --version ${{ env.CARGO_FUZZ_VERSION }}
       - name: Replay AVX2 and SSE4.1 with both cache policies
         run: bash fuzz/smoke-isa.sh "${{ env.RUST_NIGHTLY }}"
       - name: Retain ISA smoke logs
@@ -103,8 +103,7 @@ jobs:
         lane:
           - { name: encode_all, targets: encode_all }
           - { name: encode_full_width, targets: encode_full_width }
-          - { name: encode_radix_full_width, targets: encode_radix_full_width }
-          - { name: decode_and_check, targets: 'check_all decode_all decode_full_width' }
+          - { name: decode_and_check, targets: 'check_all decode_all decode_full_width mul_all' }
         row:
           - { runner: ubuntu-26.04, triple: x86_64-unknown-linux-gnu, cpu: generic, label: default, features: 'full-width,check' }
           - { runner: ubuntu-26.04, triple: x86_64-unknown-linux-gnu, cpu: generic, label: cache, features: 'full-width,cache,check' }
@@ -227,13 +226,19 @@ jobs:
           components: rust-src
       - if: runner.os == 'Linux'
         uses: ./.github/actions/setup-clang23
-      - run: cargo install --locked cargo-fuzz --version ${{ env.CARGO_FUZZ_VERSION }}
+      - run: env -u RUSTC_WRAPPER cargo install --locked cargo-fuzz --version ${{ env.CARGO_FUZZ_VERSION }}
       - run: python3 fuzz/seed_corpus.py
       - run: python3 fuzz/corpus_store.py validate .fuzz-corpus/corpora
       - run: mkdir -p fuzz/logs
       # Initialization consumes max_total_time, but libFuzzer only checks it afterward.
-      - run: python3 fuzz/corpus_store.py sample .fuzz-corpus/corpora fuzz/campaign --limit 16 --seed "$FUZZ_SEED"
-      - run: cp -a fuzz/corpus/encode_all fuzz/corpus/decode_all fuzz/corpus/encode_full_width fuzz/corpus/encode_radix_full_width fuzz/corpus/check_all fuzz/corpus/decode_full_width fuzz/campaign/
+      # Cap stored seeds lower on full-width targets so initialization stays well under budget.
+      - run: >-
+          python3 fuzz/corpus_store.py sample .fuzz-corpus/corpora fuzz/campaign
+          --limit 16
+          --target-limit encode_full_width=4
+          --target-limit decode_full_width=4
+          --seed "$FUZZ_SEED"
+      - run: cp -a fuzz/corpus/encode_all fuzz/corpus/decode_all fuzz/corpus/check_all fuzz/corpus/mul_all fuzz/corpus/encode_full_width fuzz/corpus/decode_full_width fuzz/campaign/
       - run: |
           cargo +${{ env.RUST_NIGHTLY }} fuzz run --verbose --sanitizer address --debug-assertions --no-default-features ${{ matrix.args }} encode_all fuzz/campaign/encode_all -- ${{ matrix.profile }} -seed="$FUZZ_SEED" -max_total_time="$FUZZ_SECONDS" -max_len=65537 -timeout=120 -rss_limit_mb=4096 -print_corpus_stats=1 -print_final_stats=1 2>&1 | tee fuzz/logs/encode_all.log
           python3 fuzz/check_mutations.py fuzz/logs/encode_all.log --seconds "$FUZZ_SECONDS"
@@ -241,28 +246,31 @@ jobs:
           cargo +${{ env.RUST_NIGHTLY }} fuzz run --verbose --sanitizer address --debug-assertions --no-default-features ${{ matrix.args }} decode_all fuzz/campaign/decode_all -- -dict=fuzz/base58.dict ${{ matrix.profile }} -seed="$FUZZ_SEED" -max_total_time="$FUZZ_SECONDS" -max_len=89502 -timeout=120 -rss_limit_mb=4096 -print_corpus_stats=1 -print_final_stats=1 2>&1 | tee fuzz/logs/decode_all.log
           python3 fuzz/check_mutations.py fuzz/logs/decode_all.log --seconds "$FUZZ_SECONDS"
       - run: |
-          cargo +${{ env.RUST_NIGHTLY }} fuzz run --verbose --sanitizer address --debug-assertions --no-default-features ${{ matrix.full_width_args }} encode_full_width fuzz/campaign/encode_full_width -- ${{ matrix.profile }} -seed="$FUZZ_SEED" -max_total_time="$FUZZ_SECONDS" -max_len=8193 -timeout=120 -rss_limit_mb=4096 -print_corpus_stats=1 -print_final_stats=1 2>&1 | tee fuzz/logs/encode_full_width.log
-          python3 fuzz/check_mutations.py fuzz/logs/encode_full_width.log --seconds "$FUZZ_SECONDS"
-      - run: |
-          cargo +${{ env.RUST_NIGHTLY }} fuzz run --verbose --sanitizer address --debug-assertions --no-default-features ${{ matrix.full_width_args }} encode_radix_full_width fuzz/campaign/encode_radix_full_width -- ${{ matrix.profile }} -seed="$FUZZ_SEED" -max_total_time="$FUZZ_SECONDS" -max_len=8193 -timeout=120 -rss_limit_mb=4096 -print_corpus_stats=1 -print_final_stats=1 2>&1 | tee fuzz/logs/encode_radix_full_width.log
-          python3 fuzz/check_mutations.py fuzz/logs/encode_radix_full_width.log --seconds "$FUZZ_SECONDS"
+          cargo +${{ env.RUST_NIGHTLY }} fuzz run --verbose --sanitizer address --debug-assertions --no-default-features ${{ matrix.args }} mul_all fuzz/campaign/mul_all -- ${{ matrix.profile }} -seed="$FUZZ_SEED" -max_total_time="$FUZZ_SECONDS" -max_len=16384 -timeout=120 -rss_limit_mb=4096 -print_corpus_stats=1 -print_final_stats=1 2>&1 | tee fuzz/logs/mul_all.log
+          python3 fuzz/check_mutations.py fuzz/logs/mul_all.log --seconds "$FUZZ_SECONDS"
       - run: |
           cargo +${{ env.RUST_NIGHTLY }} fuzz run --verbose --sanitizer address --debug-assertions --no-default-features ${{ matrix.full_width_args }} check_all fuzz/campaign/check_all -- ${{ matrix.profile }} -seed="$FUZZ_SEED" -max_total_time="$FUZZ_SECONDS" -max_len=8193 -timeout=120 -rss_limit_mb=4096 -print_corpus_stats=1 -print_final_stats=1 2>&1 | tee fuzz/logs/check_all.log
           python3 fuzz/check_mutations.py fuzz/logs/check_all.log --seconds "$FUZZ_SECONDS"
+      # Full-width targets expand raw bytes through periodic/SplitMix64 generators, so
+      # compare tracing and value-profile tracking inside 256 KiB-2 MiB arithmetic loops
+      # add 5-7x overhead without guiding payload mutations (edge counters stay enabled).
       - run: |
-          cargo +${{ env.RUST_NIGHTLY }} fuzz run --verbose --sanitizer address --debug-assertions --no-default-features ${{ matrix.full_width_args }} decode_full_width fuzz/campaign/decode_full_width -- ${{ matrix.profile }} -seed="$FUZZ_SEED" -max_total_time="$FUZZ_SECONDS" -max_len=8193 -timeout=120 -rss_limit_mb=4096 -print_corpus_stats=1 -print_final_stats=1 2>&1 | tee fuzz/logs/decode_full_width.log
+          cargo +${{ env.RUST_NIGHTLY }} fuzz run --verbose --sanitizer address --no-trace-compares --debug-assertions --no-default-features ${{ matrix.full_width_args }} encode_full_width fuzz/campaign/encode_full_width -- -seed="$FUZZ_SEED" -max_total_time="$FUZZ_SECONDS" -max_len=8193 -timeout=120 -rss_limit_mb=4096 -print_corpus_stats=1 -print_final_stats=1 2>&1 | tee fuzz/logs/encode_full_width.log
+          python3 fuzz/check_mutations.py fuzz/logs/encode_full_width.log --seconds "$FUZZ_SECONDS"
+      - run: |
+          cargo +${{ env.RUST_NIGHTLY }} fuzz run --verbose --sanitizer address --no-trace-compares --debug-assertions --no-default-features ${{ matrix.full_width_args }} decode_full_width fuzz/campaign/decode_full_width -- -seed="$FUZZ_SEED" -max_total_time="$FUZZ_SECONDS" -max_len=8193 -timeout=120 -rss_limit_mb=4096 -print_corpus_stats=1 -print_final_stats=1 2>&1 | tee fuzz/logs/decode_full_width.log
           python3 fuzz/check_mutations.py fuzz/logs/decode_full_width.log --seconds "$FUZZ_SECONDS"
       - run: mkdir -p fuzz/publish
       - run: >-
           python3 fuzz/provenance.py --output fuzz/publish/provenance.json
           --field source_commit=${{ github.sha }} --field corpus_commit=${{ needs.corpus_snapshot.outputs.revision }}
           --field run_id=${{ github.run_id }} --field arch=${{ matrix.arch }} --field target_cpu=${{ matrix.cpu }}
-          --field features=${{ matrix.label }} --field sanitizer=address --field debug_assertions=true --field value_profile=${{ matrix.profile != '' }} --field seed="$FUZZ_SEED"
+          --field features=${{ matrix.label }} --field sanitizer=address --field debug_assertions=true --field value_profile=${{ matrix.profile != '' }} --field full_width_value_profile=false --field full_width_trace_compares=false --field seed="$FUZZ_SEED"
           --field seconds_per_target="$FUZZ_SECONDS" --field rust_toolchain=${{ env.RUST_NIGHTLY }}
-          --field stored_seed_limit=16 --field stored_seed_selection=sha256-rank-v1
+          --field stored_seed_limit=16 --field full_width_stored_seed_limit=4 --field stored_seed_selection=sha256-rank-v1
           --field oracle_instrumentation=false
           --field cargo_fuzz=${{ env.CARGO_FUZZ_VERSION }} --field rustflags="$RUSTFLAGS" --field exit=0
-          --field check=true --field targets=encode_all,decode_all,encode_full_width,encode_radix_full_width,check_all,decode_full_width --digest dictionary=fuzz/base58.dict
+          --field check=true --field targets=encode_all,decode_all,check_all,mul_all,encode_full_width,decode_full_width --digest dictionary=fuzz/base58.dict
       - run: mv fuzz/campaign fuzz/publish/campaign
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -300,6 +308,7 @@ jobs:
       CARGO_INCREMENTAL: '0'
       CARGO_BUILD_JOBS: '2'
       RUSTFLAGS: -C target-cpu=${{ matrix.cpu }}
+      RUSTC_WRAPPER: ${{ github.workspace }}/fuzz/oracle_rustc.py
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Corpus inputs come from a mutable branch; do not expose an Actions cache token.
@@ -327,9 +336,9 @@ jobs:
           components: rust-src
       - if: runner.os == 'Linux'
         uses: ./.github/actions/setup-clang23
-      - run: cargo install --locked cargo-fuzz --version ${{ env.CARGO_FUZZ_VERSION }}
+      - run: env -u RUSTC_WRAPPER cargo install --locked cargo-fuzz --version ${{ env.CARGO_FUZZ_VERSION }}
       - run: mkdir -p fuzz/minimized fuzz/logs
-      - run: cp -a fuzz/corpus/encode_all fuzz/corpus/decode_all fuzz/corpus/encode_full_width fuzz/corpus/encode_radix_full_width fuzz/corpus/check_all fuzz/corpus/decode_full_width fuzz/minimized/
+      - run: cp -a fuzz/corpus/encode_all fuzz/corpus/decode_all fuzz/corpus/check_all fuzz/corpus/mul_all fuzz/corpus/encode_full_width fuzz/corpus/decode_full_width fuzz/minimized/
       # libFuzzer's merge keeps every input of its first directory.
       - run: cp -a .fuzz-corpus/corpora/. fuzz/minimized/
       - run: |
@@ -339,14 +348,14 @@ jobs:
           cargo +${{ env.RUST_NIGHTLY }} fuzz run --verbose --sanitizer none --no-trace-compares --no-default-features ${{ matrix.args }} decode_all fuzz/minimized/decode_all fuzz/union/decode_all -- -merge=1 -max_len=89502 -timeout=120 -rss_limit_mb=4096 2>&1 | tee fuzz/logs/decode_all.log
           grep -F 'MERGE-OUTER: successful in 1 attempt(s)' fuzz/logs/decode_all.log
       - run: |
-          cargo +${{ env.RUST_NIGHTLY }} fuzz run --verbose --sanitizer none --no-trace-compares --no-default-features ${{ matrix.full_width_args }} encode_full_width fuzz/minimized/encode_full_width fuzz/union/encode_full_width -- -merge=1 -max_len=8193 -timeout=120 -rss_limit_mb=4096 2>&1 | tee fuzz/logs/encode_full_width.log
-          grep -F 'MERGE-OUTER: successful in 1 attempt(s)' fuzz/logs/encode_full_width.log
-      - run: |
-          cargo +${{ env.RUST_NIGHTLY }} fuzz run --verbose --sanitizer none --no-trace-compares --no-default-features ${{ matrix.full_width_args }} encode_radix_full_width fuzz/minimized/encode_radix_full_width fuzz/union/encode_radix_full_width -- -merge=1 -max_len=8193 -timeout=120 -rss_limit_mb=4096 2>&1 | tee fuzz/logs/encode_radix_full_width.log
-          grep -F 'MERGE-OUTER: successful in 1 attempt(s)' fuzz/logs/encode_radix_full_width.log
+          cargo +${{ env.RUST_NIGHTLY }} fuzz run --verbose --sanitizer none --no-trace-compares --no-default-features ${{ matrix.args }} mul_all fuzz/minimized/mul_all fuzz/union/mul_all -- -merge=1 -max_len=16384 -timeout=120 -rss_limit_mb=4096 2>&1 | tee fuzz/logs/mul_all.log
+          grep -F 'MERGE-OUTER: successful in 1 attempt(s)' fuzz/logs/mul_all.log
       - run: |
           cargo +${{ env.RUST_NIGHTLY }} fuzz run --verbose --sanitizer none --no-trace-compares --no-default-features ${{ matrix.full_width_args }} check_all fuzz/minimized/check_all fuzz/union/check_all -- -merge=1 -max_len=8193 -timeout=120 -rss_limit_mb=4096 2>&1 | tee fuzz/logs/check_all.log
           grep -F 'MERGE-OUTER: successful in 1 attempt(s)' fuzz/logs/check_all.log
+      - run: |
+          cargo +${{ env.RUST_NIGHTLY }} fuzz run --verbose --sanitizer none --no-trace-compares --no-default-features ${{ matrix.full_width_args }} encode_full_width fuzz/minimized/encode_full_width fuzz/union/encode_full_width -- -merge=1 -max_len=8193 -timeout=120 -rss_limit_mb=4096 2>&1 | tee fuzz/logs/encode_full_width.log
+          grep -F 'MERGE-OUTER: successful in 1 attempt(s)' fuzz/logs/encode_full_width.log
       - run: |
           cargo +${{ env.RUST_NIGHTLY }} fuzz run --verbose --sanitizer none --no-trace-compares --no-default-features ${{ matrix.full_width_args }} decode_full_width fuzz/minimized/decode_full_width fuzz/union/decode_full_width -- -merge=1 -max_len=8193 -timeout=120 -rss_limit_mb=4096 2>&1 | tee fuzz/logs/decode_full_width.log
           grep -F 'MERGE-OUTER: successful in 1 attempt(s)' fuzz/logs/decode_full_width.log
@@ -375,6 +384,7 @@ jobs:
       CARGO_INCREMENTAL: '0'
       CARGO_BUILD_JOBS: '2'
       RUSTFLAGS: -C target-cpu=${{ matrix.cpu }}
+      RUSTC_WRAPPER: ${{ github.workspace }}/fuzz/oracle_rustc.py
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Candidate inputs derive from a mutable branch; do not expose an Actions cache token.
@@ -393,13 +403,13 @@ jobs:
           components: rust-src
       - if: runner.os == 'Linux'
         uses: ./.github/actions/setup-clang23
-      - run: cargo install --locked cargo-fuzz --version ${{ env.CARGO_FUZZ_VERSION }}
+      - run: env -u RUSTC_WRAPPER cargo install --locked cargo-fuzz --version ${{ env.CARGO_FUZZ_VERSION }}
       - run: cp -a fuzz/candidate/. fuzz/corpus/
       - run: cargo +${{ env.RUST_NIGHTLY }} fuzz run --verbose --sanitizer address --no-trace-compares --debug-assertions --no-default-features ${{ matrix.args }} encode_all -- -runs=0 -max_len=65537 -timeout=120 -rss_limit_mb=4096
       - run: cargo +${{ env.RUST_NIGHTLY }} fuzz run --verbose --sanitizer address --no-trace-compares --debug-assertions --no-default-features ${{ matrix.args }} decode_all -- -runs=0 -max_len=89502 -timeout=120 -rss_limit_mb=4096
-      - run: cargo +${{ env.RUST_NIGHTLY }} fuzz run --verbose --sanitizer address --no-trace-compares --debug-assertions --no-default-features ${{ matrix.full_width_args }} encode_full_width -- -runs=0 -max_len=8193 -timeout=120 -rss_limit_mb=4096
-      - run: cargo +${{ env.RUST_NIGHTLY }} fuzz run --verbose --sanitizer address --no-trace-compares --debug-assertions --no-default-features ${{ matrix.full_width_args }} encode_radix_full_width -- -runs=0 -max_len=8193 -timeout=120 -rss_limit_mb=4096
+      - run: cargo +${{ env.RUST_NIGHTLY }} fuzz run --verbose --sanitizer address --no-trace-compares --debug-assertions --no-default-features ${{ matrix.args }} mul_all -- -runs=0 -max_len=16384 -timeout=120 -rss_limit_mb=4096
       - run: cargo +${{ env.RUST_NIGHTLY }} fuzz run --verbose --sanitizer address --no-trace-compares --debug-assertions --no-default-features ${{ matrix.full_width_args }} check_all -- -runs=0 -max_len=8193 -timeout=120 -rss_limit_mb=4096
+      - run: cargo +${{ env.RUST_NIGHTLY }} fuzz run --verbose --sanitizer address --no-trace-compares --debug-assertions --no-default-features ${{ matrix.full_width_args }} encode_full_width -- -runs=0 -max_len=8193 -timeout=120 -rss_limit_mb=4096
       - run: cargo +${{ env.RUST_NIGHTLY }} fuzz run --verbose --sanitizer address --no-trace-compares --debug-assertions --no-default-features ${{ matrix.full_width_args }} decode_full_width -- -runs=0 -max_len=8193 -timeout=120 -rss_limit_mb=4096
 
   # Publishing replaces corpora/ with the candidate union, which holds every stored

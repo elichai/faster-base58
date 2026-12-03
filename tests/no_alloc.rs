@@ -667,7 +667,13 @@ fn owned_ntt_tables_use_one_allocation_per_prime() {
     let text = bs58::encode(input).into_string();
     let mut output = [0xA5; 4098];
     let (result, calls) = observe(|| {
-        faster_base58::internals::decode_ntt_with(&text, &mut output[1..4097], false, 1, usize::MAX)
+        faster_base58::internals::decode_ntt_with(
+            text.as_bytes(),
+            &mut output[1..4097],
+            false,
+            1,
+            usize::MAX,
+        )
     });
     assert_eq!(result, Ok(input.len()));
     assert_eq!(output[1..4097], input);

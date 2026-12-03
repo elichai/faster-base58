@@ -7,7 +7,7 @@ use super::*;
 /// # Errors
 /// Returns [`Error::InvalidCharacter`] for a byte outside the alphabet, or
 /// [`Error::BufferTooSmall`] if `output` cannot hold the decoded bytes.
-pub fn decode_ntt_cached(input: &str, output: &mut [u8]) -> Result<usize, Error> {
+pub fn decode_ntt_cached(input: &[u8], output: &mut [u8]) -> Result<usize, Error> {
     dc::decode_with_leaf::<dc::BestLeaf>(input, output, &mut Ntt::new(Kernels::best()))
 }
 

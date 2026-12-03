@@ -60,6 +60,36 @@ class SampleCorpusTests(unittest.TestCase):
                 corpus_store.sample(source.parent, root / "sample", limit=1, seed="1")
             self.assertFalse((root / "sample").exists())
 
+    def test_target_limit_overrides_and_validation(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source"
+            for target in corpus_store.TARGETS:
+                (source / target).mkdir(parents=True)
+                for i in range(10):
+                    data = f"{target}-{i}".encode()
+                    (source / target / corpus_store.digest(data)).write_bytes(data)
+            counts = corpus_store.sample(
+                source,
+                root / "sample",
+                limit=8,
+                seed="42",
+                target_limits={"decode_full_width": 4, "encode_full_width": 2},
+            )
+            expected = dict.fromkeys(corpus_store.TARGETS, 8) | {
+                "decode_full_width": 4,
+                "encode_full_width": 2,
+            }
+            self.assertEqual(counts, expected)
+            with self.assertRaisesRegex(ValueError, "unsupported corpus target"):
+                corpus_store.sample(source, root / "bad-target", limit=8, seed="42",
+                                    target_limits={"unknown": 2})
+            with self.assertRaisesRegex(ValueError, "positive"):
+                corpus_store.sample(source, root / "bad-limit", limit=8, seed="42",
+                                    target_limits={"decode_full_width": 0})
+            self.assertFalse((root / "bad-target").exists())
+            self.assertFalse((root / "bad-limit").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

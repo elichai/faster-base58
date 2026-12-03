@@ -53,7 +53,7 @@ const CONFIGS: [Config; 6] = [
     (
         "matrix",
         |d, o| encode_matrix_with(d, o, 0).unwrap(),
-        |_| true,
+        |size| size <= faster_base58::internals::MATRIX_ENCODE_MAX_BYTES,
     ),
 ];
 /// `encode_matrix` dispatches; `matrix` is its conversion at every size.
@@ -66,12 +66,12 @@ const CAP: [Config; 3] = [
     (
         "encode_matrix",
         |d, o| encode_matrix(d, o).unwrap(),
-        |_| true,
+        |size| size <= faster_base58::internals::MATRIX_ENCODE_MAX_BYTES,
     ),
     (
         "matrix",
         |d, o| encode_matrix_whole(d, o).unwrap(),
-        |_| true,
+        |size| size <= faster_base58::internals::MATRIX_ENCODE_MAX_BYTES,
     ),
 ];
 const SWEEP: [usize; 14] = [
