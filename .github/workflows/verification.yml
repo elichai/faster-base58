@@ -540,7 +540,7 @@ jobs:
           echo "MIRI_CARGO_TOOLCHAIN=$toolchain" >> "$GITHUB_ENV"
           rustup toolchain install "$toolchain" --profile minimal
       - name: Restore cached compiler installer from main
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/faster-base58/custom-miri-installer
           key: custom-miri-installer-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ci/miri/pins.json') }}
