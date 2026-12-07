@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [0.2.2](https://github.com/elichai/faster-base58/compare/v0.2.1...v0.2.2) - 2026-12-07
+
+### Other
+
+- Bump sha2 from 0.11.2 to 0.11.3 ([#136](https://github.com/elichai/faster-base58/pull/136))
+- Replace log-log public latency figures with linear 0-128 KiB graphs ([#132](https://github.com/elichai/faster-base58/pull/132))
+- Remove upward matrix fallbacks and rewrite fuzz targets per OSS-Fuzz guidelines ([#130](https://github.com/elichai/faster-base58/pull/130))
+
 ## [0.2.1](https://github.com/elichai/faster-base58/compare/v0.2.0...v0.2.1) - 2026-12-02
 
 ### Other
