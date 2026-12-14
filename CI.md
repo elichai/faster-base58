@@ -682,3 +682,7 @@ node --check scripts/public_bench_wasm.mjs
 node --check scripts/code_size_wasm.mjs
 node --check scripts/wasm_allocations.mjs
 ```
+
+The x86-64 release job runs `python3 scripts/check_ct.py` on automatic and
+scalar-ceiling linked consumers. The optional local `--memcheck` mode
+requires Valgrind and development headers. See the [review procedure](docs/constant-time.md#linked-checks-and-taint-boundary).

@@ -92,6 +92,9 @@ jobs:
           cargo test --locked --no-default-features --features constant-time --test constant_time ${{ matrix.profile.args }}
           cargo test --locked --features constant-time --lib ct::tests ${{ matrix.profile.args }}
           cargo build --locked --no-default-features --features constant-time --example ct_audit ${{ matrix.profile.args }}
+      - name: Linked fixed-width CT instruction review
+        if: runner.arch == 'X64' && matrix.caches.name == 'off' && matrix.profile.name == 'release'
+        run: python3 scripts/check_ct.py
       - name: Compile every benchmark
         run: cargo build --locked --features ${{ matrix.caches.features }},check --benches ${{ matrix.profile.args }}
 

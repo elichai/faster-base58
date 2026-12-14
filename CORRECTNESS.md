@@ -379,3 +379,8 @@ See [the timing contract](docs/constant-time.md). Run the integration tests with
 unit tests with `--features constant-time --lib ct_` for forced x86 backends
 where supported. The Kani harness `ct_column_bounds` (enable `constant-time`)
 checks the column and boundary bounds, without modelling code generation.
+
+The fixed-width decoder tests all 256 values in each packed lane and
+compare portable and dispatched accumulation across partial blocks.
+The [linked review and taint driver](docs/constant-time.md#linked-checks-and-taint-boundary)
+supplement arithmetic checks and do not establish constant-time behavior.

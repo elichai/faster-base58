@@ -128,6 +128,12 @@ fn main() {
         audit_decode_32,
     );
     measure(
+        "decode32 valid/overflow",
+        pairs,
+        |s| [ct::encode_32(&random(s)), [b'z'; 44]],
+        audit_decode_32,
+    );
+    measure(
         "decode64 valid/overflow",
         pairs,
         |s| [ct::encode_64(&random(s)), [b'z'; 88]],

@@ -201,7 +201,7 @@ faster_base58::matrix::x86::avx2
 faster_base58::matrix::x86::convert_avx2
 faster_base58::matrix::x86::panel
 faster_base58::matrix::x86::parse
-faster_base58::matrix::x86::parse_avx2
+faster_base58::parse_x86::parse_avx2
 faster_base58::matrix::x86::sse41
 
 [aarch64]
