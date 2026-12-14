@@ -387,3 +387,9 @@ lemma models SIMD or establishes timing behavior.
 The radix carry tests compare the fixed and ordinary policies with a serial
 oracle, including partial quarters. See [the timing guide](docs/constant-time.md)
 for the scope of the separate `ct_radix_digit` proof.
+
+The internal [numeric trees](docs/constant-time.md#padded-numeric-trees)
+have differential tests against `bs58` for random bytes and alphabet text,
+all-zero and maximal blocks, partial widths and invalid positions. Run
+`cargo test --locked --features constant-time,__internals --test constant_time`.
+The scalar proofs do not cover the full conversion trees.

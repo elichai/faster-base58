@@ -5,6 +5,9 @@
 //! This is the multiplication-based radix conversion used, for example, by FLINT's
 //! `radix_set_mpn`; it needs no reciprocals or approximate quotient corrections.
 
+#[cfg(all(feature = "constant-time", feature = "__internals"))]
+pub(crate) mod tree;
+
 use alloc::vec::Vec;
 
 use super::tables::{MAX_LOG, PRIMES, Prime, Tables, Twiddles};

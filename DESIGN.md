@@ -369,3 +369,18 @@ and increases the chunk count for some operand shapes. The current
 default twelve-width policy; compact needs a separate size/timing cohort. Format,
 API and the no-allocation contract are unchanged; wide12 remains
 the default. Other production architectures do not use these IFMA kernels.
+
+### Internal fixed-work conversion trees
+
+With both `constant-time` and `__internals`, the [numeric tree experiments](docs/constant-time.md#padded-numeric-trees)
+use complete binary trees. Every pair combines as `high * scale + low`.
+The public scale starts at 256^29 for encoding and 58^40 for decoding.
+At each level the low half is strictly below the scale and the high half
+fits its slot. Squaring the scale doubles the slot width. The addition
+cannot carry beyond the product buffer. Leading partial blocks and missing
+high blocks act as left zero padding.
+
+Each transform is cyclic with a power-of-two point count. A call owns its
+working buffers and prepares the non-root scale once per level, including
+for its square. Twiddle ownership follows the ordinary NTT cache policy.
+The ordinary trim, threshold and Karatsuba paths are outside this experiment.

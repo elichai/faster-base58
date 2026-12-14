@@ -123,3 +123,66 @@ cases!(
     decode_64_padded,
     decode_64_canonical
 );
+
+#[cfg(feature = "__internals")]
+mod trees {
+    use super::*;
+    use faster_base58::internals::{decode_ct_ntt, encode_ct_ntt};
+
+    fn check_bytes(bytes: &[u8]) {
+        let text = encode_ct_ntt(bytes).unwrap();
+        let canonical = bs58::encode(bytes).into_vec();
+        let mut expected = vec![b'1'; bytes.len().div_ceil(29) * 40];
+        let offset = expected.len() - canonical.len();
+        expected[offset..].copy_from_slice(&canonical);
+        assert_eq!(text, expected);
+        let (out, ok) = decode_ct_ntt(&text).unwrap();
+        assert!(bool::from(ok));
+        let (padding, actual) = out.split_at(out.len() - bytes.len());
+        assert!(padding.iter().all(|&b| b == 0));
+        assert_eq!(actual, bytes);
+    }
+
+    fn check_text(text: &[u8]) {
+        let (out, ok) = decode_ct_ntt(text).unwrap();
+        assert_eq!(out.len(), text.len().div_ceil(40) * 32);
+        let decoded = bs58::decode(text).into_vec();
+        assert_eq!(bool::from(ok), decoded.is_ok());
+        if let Ok(bytes) = decoded {
+            let significant = &bytes[bytes.iter().take_while(|&&b| b == 0).count()..];
+            let (padding, actual) = out.split_at(out.len() - significant.len());
+            assert!(padding.iter().all(|&b| b == 0));
+            assert_eq!(actual, significant);
+        }
+    }
+
+    #[test]
+    fn widths_and_invalid_positions() {
+        for n in [
+            0, 1, 28, 29, 30, 39, 40, 41, 57, 58, 59, 79, 80, 81, 115, 116, 117, 159, 160, 161,
+            511, 1025, 4097,
+        ] {
+            check_bytes(&vec![0; n]);
+            check_bytes(&vec![255; n]);
+            check_text(&vec![b'z'; n]);
+            check_text(&vec![b'1'; n]);
+        }
+        for i in 0..161 {
+            let mut text = [b'2'; 161];
+            text[i] = 0xff;
+            check_text(&text);
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn numeric_bytes(x in proptest::collection::vec(any::<u8>(),0..512)) {
+            check_bytes(&x);
+        }
+        #[test]
+        fn numeric_chars(x in proptest::collection::vec(0usize..58,0..512)) {
+            let alphabet = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+            check_text(&x.into_iter().map(|i|alphabet[i]).collect::<Vec<_>>());
+        }
+    }
+}

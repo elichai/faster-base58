@@ -90,6 +90,7 @@ jobs:
         if: matrix.caches.name == 'off'
         run: |
           cargo test --locked --no-default-features --features constant-time --test constant_time ${{ matrix.profile.args }}
+          cargo test --locked --features constant-time,__internals --test constant_time ${{ matrix.profile.args }} trees::
           cargo test --locked --features constant-time --lib ct::tests ${{ matrix.profile.args }}
           cargo build --locked --no-default-features --features constant-time --example ct_audit ${{ matrix.profile.args }}
       - name: Fixed-work NTT carry performance (informational)
@@ -855,6 +856,10 @@ jobs:
           --harness verification::two_digit_batched_decoding_matches_radix_and_capacity
           -Z function-contracts -Z stubbing -Z unstable-options
           --harness-timeout 600s --output-format regular --solver cadical
+      - run: >-
+          python3 scripts/kani_guard.py -- cargo kani --lib --features constant-time
+          --harness ct_column_bounds --harness ct_radix_digit
+          -Z unstable-options --harness-timeout 120s --output-format regular
       # Wider experimental obligations have separate documented timeout results.
       - run: >-
           python3 scripts/kani_guard.py -- cargo kani --lib --harness ntt::proofs:: --harness matrix::proofs::
