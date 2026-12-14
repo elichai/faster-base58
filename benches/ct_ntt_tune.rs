@@ -22,9 +22,9 @@ fn compare(mut run: impl FnMut(usize), name: &str, n: usize) {
         }
         *it = (8 * BLOCK_NS / start.elapsed().as_nanos().max(1)).clamp(1, 1_000_000);
     }
-    for r in 0..ROUNDS {
+    for (r, first) in (0..3).cycle().take(ROUNDS).enumerate() {
         for k in 0..3 {
-            let i = (r + k) % 3;
+            let i = (first + k) % 3;
             let start = Instant::now();
             for _ in 0..iters[i] {
                 run(i);
@@ -38,7 +38,10 @@ fn compare(mut run: impl FnMut(usize), name: &str, n: usize) {
     let aa_ratio = median(&mut aa);
     println!(
         "| {name} | {n} | {:.1} | {:.1} | {ct_ratio:.3} | {:.3}–{:.3} | {aa_ratio:.3} |",
-        median(&mut samples[0]), median(&mut samples[1]), ct[0], ct[ROUNDS - 1],
+        median(&mut samples[0]),
+        median(&mut samples[1]),
+        ct[0],
+        ct[ROUNDS - 1],
     );
 }
 
@@ -82,7 +85,11 @@ fn main() {
             assert_eq!(out, want);
             compare(
                 |arm| {
-                    let (out, a, b) = (black_box(&mut out[..]), black_box(&a[..]), black_box(&b[..]));
+                    let (out, a, b) = (
+                        black_box(&mut out[..]),
+                        black_box(&a[..]),
+                        black_box(&b[..]),
+                    );
                     if arm == 1 {
                         plan.run::<true>(out, a, b);
                     } else {

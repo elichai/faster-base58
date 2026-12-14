@@ -174,6 +174,9 @@ mod tests {
             portable::garner([r1, r2, r3]);
             let mut got = [0];
             carry_wrapped::<false>(&mut got, [&r[0], &r[1], &r[2]]);
+            let mut fixed = [0];
+            carry_wrapped::<true>(&mut fixed, [&r[0], &r[1], &r[2]]);
+            assert_eq!(fixed, got);
             // The carry pass permits both zero representatives.
             assert_eq!(got[0] as u128 % (beta - 1), total % (beta - 1));
             if total == 2 * beta - 1 {

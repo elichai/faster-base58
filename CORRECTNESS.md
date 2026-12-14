@@ -371,3 +371,15 @@ not refresh a prior result. For performance and memory work, use the separate
    using [the measurement guide](docs/performance.md).
 6. Resolve any confirmed source-adaptation notice obligations described in
    [REFERENCES.md](REFERENCES.md), and make an explicit release decision after CI.
+
+### Experimental fixed-width conversions
+
+See [the timing contract](docs/constant-time.md). Run the integration tests with
+`--no-default-features --features constant-time --test constant_time` and the
+unit tests with `--features constant-time --lib ct_` for forced x86 backends
+where supported. The Kani harness `ct_column_bounds` (enable `constant-time`)
+checks the column and boundary bounds, without modelling code generation.
+
+The scalar Kani suite in `ntt::proofs` checks the full-width two-limb add
+and subtract tail against u128, and a two-block end-around fold. Neither
+lemma models SIMD or establishes timing behavior.

@@ -682,3 +682,8 @@ node --check scripts/public_bench_wasm.mjs
 node --check scripts/code_size_wasm.mjs
 node --check scripts/wasm_allocations.mjs
 ```
+
+The native release matrix runs `cargo bench --locked --features __internals
+--bench ct_ntt_tune`. The warm timing comparison includes an A/A control
+and has no pass/fail timing threshold. See [the timing guide](docs/constant-time.md)
+for the separate fixed-width API checks.

@@ -291,7 +291,6 @@ pub(super) fn carry_split<const C: usize, const K: usize>(
     (!serial).then_some(out)
 }
 
-
 // Fixed-width numeric encoding never inspects the input's leading zeros or the
 // output's leading ones. Dispatch depends only on public CPU features.
 #[cfg(feature = "constant-time")]
@@ -347,20 +346,18 @@ pub(super) fn ct_64_portable(x: &[u8; 64]) -> [u8; 88] {
 /// on secret arithmetic.
 #[cfg(feature = "constant-time")]
 #[inline(always)]
-pub(super) fn carry_ct<const C: usize, const R: usize, const K: usize>(
-    t: &[u64; C],
-) -> [u32; C] {
+pub(super) fn carry_ct<const C: usize, const R: usize, const K: usize>(t: &[u64; C]) -> [u32; C] {
     const { assert!(K > 0 && 2 * K <= R && R <= C) };
     let start = |s: usize| s * R / K;
     let mut out = [0; C];
     let mut carries = [0u64; K];
     for i in 0..R.div_ceil(K) {
-        for s in 0..K {
+        for (s, carry) in carries.iter_mut().enumerate() {
             let j = start(s) + i;
             if j < start(s + 1) {
-                let v = t[j].wrapping_add(carries[s]);
-                carries[s] = v / COL_BASE;
-                out[j] = column(v, carries[s] as u32);
+                let v = t[j].wrapping_add(*carry);
+                *carry = v / COL_BASE;
+                out[j] = column(v, *carry as u32);
             }
         }
     }
@@ -392,7 +389,12 @@ pub(super) fn carry_ct<const C: usize, const R: usize, const K: usize>(
 fn ct_ascii<const C: usize, const L: usize>(cols: &[u32; C]) -> [u8; L] {
     const { assert!(L.is_multiple_of(4) && L / 4 <= C) };
     let mut out = [0; L];
-    for (dst, &c) in out.as_chunks_mut::<4>().0.iter_mut().zip(cols[..L / 4].iter().rev()) {
+    for (dst, &c) in out
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(cols[..L / 4].iter().rev())
+    {
         *dst = crate::ct::four_digits(c);
     }
     out
@@ -427,6 +429,20 @@ fn leading_ones(chars: &[u8]) -> usize {
 #[cfg(kani)]
 mod verification {
     use super::*;
+
+    // Induction step for any of the 16-word matrix columns. The second
+    // inequality justifies switching to a one-bit correction after one divide.
+    #[cfg(feature = "constant-time")]
+    #[kani::proof]
+    fn ct_column_bounds() {
+        const A: u64 = 16 * u32::MAX as u64;
+        let (column, incoming, digit): (u64, u64, u64) = kani::any();
+        kani::assume(column <= A * (COL_BASE - 1));
+        kani::assume(incoming <= A);
+        kani::assume(digit < COL_BASE);
+        assert!(column + incoming <= A * COL_BASE);
+        assert!(digit + incoming < COL_BASE * COL_BASE);
+    }
 
     fn bounded_columns() -> ([u64; 4], u128) {
         let t: [u64; 4] = kani::any();

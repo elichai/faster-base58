@@ -722,7 +722,11 @@ impl WrappedCarryBench {
         assert!(len.is_power_of_two() && (4..=1 << (MAX_LOG - 1)).contains(&len));
         Self {
             tables: Tables::new((2 * len).ilog2().max(5)),
-            kernels: if portable { Kernels::portable() } else { Kernels::best() },
+            kernels: if portable {
+                Kernels::portable()
+            } else {
+                Kernels::best()
+            },
             scratch: vec![0; 6 * len],
             len,
         }
@@ -731,7 +735,15 @@ impl WrappedCarryBench {
     /// Compare the current and fixed-work folding/end-around-carry policies.
     pub fn run<const CT: bool>(&mut self, out: &mut [u64], a: &[u64], b: &[u64]) {
         assert_eq!(out.len(), self.len);
-        wrapped_policy::<CT>(out, a, b, &mut self.scratch, &self.tables, &self.kernels, None);
+        wrapped_policy::<CT>(
+            out,
+            a,
+            b,
+            &mut self.scratch,
+            &self.tables,
+            &self.kernels,
+            None,
+        );
     }
 }
 

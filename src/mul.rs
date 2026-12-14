@@ -258,31 +258,43 @@ pub(crate) mod tests {
         for n in [1, 2, 3, 7, 32, 129, 1024] {
             for m in [0, 1, n / 2, n] {
                 for pattern in [0, 1, 2, 3] {
-                    let a: Vec<u64> = (0..n).map(|_| match pattern {
-                        0 => 0,
-                        1 => u64::MAX,
-                        _ => rng.next_u64(),
-                    }).collect();
-                    let b: Vec<u64> = (0..m).map(|_| match pattern {
-                        0 | 1 => 1,
-                        2 => u64::MAX,
-                        _ => rng.next_u64(),
-                    }).collect();
+                    let a: Vec<u64> = (0..n)
+                        .map(|_| match pattern {
+                            0 => 0,
+                            1 => u64::MAX,
+                            _ => rng.next_u64(),
+                        })
+                        .collect();
+                    let b: Vec<u64> = (0..m)
+                        .map(|_| match pattern {
+                            0 | 1 => 1,
+                            2 => u64::MAX,
+                            _ => rng.next_u64(),
+                        })
+                        .collect();
                     let (mut x, mut y) = (a.clone(), a.clone());
-                    assert_eq!(add_assign(&mut x, &b), add_assign_policy::<true>(&mut y, &b));
+                    assert_eq!(
+                        add_assign(&mut x, &b),
+                        add_assign_policy::<true>(&mut y, &b)
+                    );
                     assert_eq!(x, y);
                     let (mut x, mut y) = (a.clone(), a);
-                    assert_eq!(sub_assign(&mut x, &b), sub_assign_policy::<true>(&mut y, &b));
+                    assert_eq!(
+                        sub_assign(&mut x, &b),
+                        sub_assign_policy::<true>(&mut y, &b)
+                    );
                     assert_eq!(x, y);
                 }
             }
             for m in [0, n - 1, n, n + 1, 3 * n + 1] {
                 for pattern in [0, 1, 2] {
-                    let x: Vec<u64> = (0..m).map(|_| match pattern {
-                        0 => 0,
-                        1 => u64::MAX,
-                        _ => rng.next_u64(),
-                    }).collect();
+                    let x: Vec<u64> = (0..m)
+                        .map(|_| match pattern {
+                            0 => 0,
+                            1 => u64::MAX,
+                            _ => rng.next_u64(),
+                        })
+                        .collect();
                     let (mut a, mut b) = (vec![0; n], vec![0; n]);
                     fold_wrapped(&mut a, &x);
                     fold_wrapped_policy::<true>(&mut b, &x);
