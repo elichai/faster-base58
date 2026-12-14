@@ -17,6 +17,12 @@ use crate::common::ALPHABET;
 /// measured 1.10-1.30x the time and 1.22-1.51x the peak heap on M5 Pro (12 KiB-4 MiB).
 const BASE: u32 = 58u32.pow(5);
 const LEAF_BYTES: usize = 64;
+// With at least one split, unit >= LEAF_BYTES / 2 + 1 >= 33. Since
+// BASE^3 < 2^88, BASE^9 < 2^264 <= 256^unit. Every stored power therefore
+// has at least ten significant base-BASE digits. Check the numeric premises
+// at compile time without constructing a 264-bit integer.
+const _: () = assert!(8 * (LEAF_BYTES / 2 + 1) >= 264);
+const _: () = assert!((BASE as u128).pow(3) < (1u128 << 88));
 /// Products whose shorter operand has fewer digits than this use schoolbook
 /// multiplication.
 const THRESHOLD: usize = 32;
@@ -162,10 +168,13 @@ fn power_capacity(bytes: usize) -> usize {
     crate::encode::max_encoded_len(bytes).div_ceil(5)
 }
 
+// The same conservative byte bound is used by the symbolic split proofs.
+const MAX_BYTES: usize = (1usize << MAX_LOG) * 4;
+
 fn layout(bytes: usize) -> Option<(usize, usize, usize)> {
     // This conservative byte limit also makes every sizing expression below fit
     // usize on 32-bit targets. The exact transform-length check follows it.
-    if bytes > (1usize << MAX_LOG) * 4 {
+    if bytes > MAX_BYTES {
         return None;
     }
     let (unit, levels) = crate::dc::split_unit_leaf(bytes, LEAF_BYTES);
@@ -265,6 +274,8 @@ fn encode_value(
     let mut storage = vec![0; storage_len];
     let mut spectrum_storage = spectra;
     let (seed, mut remaining) = storage.split_at_mut(power_capacity(unit));
+    // Seed P_0 = 256^unit; each square below constructs P_i = 256^(unit * 2^i).
+    // The compile-time bounds above imply every P_i has at least ten digits.
     let mut bytes = [0; LEAF_BYTES + 1];
     bytes[0] = 1;
     let len = leaf_into(&bytes[..unit + 1], seed);
@@ -300,8 +311,10 @@ fn encode_value(
     let mut digits = vec![0; root_cap];
     let (root, smaller) = powers.split_last().expect("levels is nonzero");
     let power = root.digits;
-    debug_assert!(x.len() > root.bytes && x.len() <= 2 * root.bytes);
-    let (hi, lo) = x.split_at(x.len() - root.bytes);
+    // Repeated ceiling-halving gives unit = ceil(x.len() / 2^levels).
+    // Minimality of levels gives root.bytes < x.len() <= 2 * root.bytes.
+    // The symbolic root harness checks this for the entire layout byte domain.
+    let (hi, lo) = x.split_at(split_high_bytes(x.len(), root.bytes));
     let (lo_buf, hi_buf) = digits.split_at_mut(half);
     let hi_len = convert(hi, smaller, leaf_cap, &mut arithmetic, hi_buf);
     let lo_len = convert(lo, smaller, leaf_cap, &mut arithmetic, lo_buf);
@@ -382,7 +395,11 @@ impl Arithmetic<'_, '_> {
 
     /// `a * b + out[..add_len]`, with the addend below `b`. The result is below `(a + 1) * b`
     /// and fits the same `a.len() + b.len()` digits as the product alone.
-    /// Both operands have at least two digits (production only squares radix powers).
+    /// Both operands have at least two digits. The only production caller squares
+    /// a radix power with zero addend. The seed is at least `256^33 > BASE^9`
+    /// (see the compile-time bounds), and subsequent powers are its squares.
+    /// Thus empty, unit and single-digit operands cannot occur in production.
+    /// The weaker length contract retains multi-digit differential tests.
     fn multiply_add(
         &mut self,
         a: &[u32],
@@ -408,6 +425,19 @@ impl Arithmetic<'_, '_> {
     /// `a * b + out[..add_len]`, with `a` at `out[hi_offset..hi_offset + hi_len]`.
     /// The radix split gives `a < b` and an addend below `b`; both lengths are at most
     /// `b.len()`. The radix power `b` has at least two significant digits.
+    ///
+    /// # Reachability argument
+    ///
+    /// At both production call sites, `b` represents `256^k` and each child
+    /// contains at most `k` bytes (see [`convert`] and [`split_high_bytes`]).
+    /// Assuming exact conversion to trimmed base-`BASE` digits, each child value
+    /// is below `b`. If `b` has `m` digits, then `b < BASE^m`; any smaller
+    /// nonnegative integer also has at most `m` digits, since a trimmed integer
+    /// of `m + 1` or more digits is at least `BASE^m`. Zero has length zero.
+    /// Consequently `hi_len <= b.len()` and `add_len <= b.len()`. Once the
+    /// short-high schoolbook path is bypassed, `b.len() >= hi_len >= THRESHOLD`,
+    /// so a separate short-`b` path is impossible. The zero and single-digit
+    /// high-child cases are still possible, regardless of the power's length.
     fn multiply_add_inplace(
         &mut self,
         out: &mut [u32],
@@ -882,6 +912,24 @@ fn inplace_capacity(leaf_cap: usize, powers: &[Power<'_, '_>]) -> usize {
         .fold(leaf_cap, |cap, p| (2 * cap).max(2 * p.digits.len()))
 }
 
+/// Length of the high half of a nonempty radix split, shared by the root and
+/// recursive conversion. Its caller supplies a power for `k` bytes with
+/// `k < bytes <= 2 * k`; subtracting `k` leaves both children at most `k` bytes.
+#[inline]
+fn split_high_bytes(bytes: usize, k: usize) -> usize {
+    debug_assert!(bytes > k && bytes <= 2 * k);
+    bytes - k
+}
+
+/// Convert a subtree exactly to trimmed base-`BASE` digits.
+///
+/// With largest remaining power `256^k`, the entry invariant is `x.len() <= 2*k`.
+/// A skipped power leaves at most `k` bytes. A split also leaves each child at
+/// most `k` bytes. When another power remains it is for `k/2` bytes, so either
+/// operation preserves the entry bound; otherwise `k == unit` and the leaf
+/// receives at most `unit <= LEAF_BYTES` bytes. The root establishes the first
+/// bound. Kani checks the root and inductive length steps separately; numerical
+/// correctness of the radix kernels and trimming is not proved by those harnesses.
 fn convert(
     x: &[u8],
     powers: &[Power<'_, '_>],
@@ -896,7 +944,7 @@ fn convert(
     if x.len() <= p.bytes {
         return convert(x, smaller, leaf_cap, arithmetic, out);
     }
-    let (hi, lo) = x.split_at(x.len() - p.bytes);
+    let (hi, lo) = x.split_at(split_high_bytes(x.len(), p.bytes));
     // Place `lo` in `out[..half]` and `hi` in `out[half..]` so both children share
     // `out` with no separate scratch buffer.
     let half = inplace_capacity(leaf_cap, smaller);
@@ -943,6 +991,62 @@ fn write(zeros: usize, digits: &[u32], output: &mut [u8]) -> Result<usize, Buffe
         *dst = five_digits(digit);
     }
     Ok(len)
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    /// All lengths admitted by layout's preliminary byte bound, including
+    /// lengths rejected later by the transform limit. Verify the actual
+    /// ceiling-halving implementation rather than assume its output.
+    #[kani::proof]
+    #[kani::unwind(27)]
+    fn radix_root_split_bounds() {
+        let bytes: usize = kani::any();
+        kani::assume(bytes > LEAF_BYTES && bytes <= MAX_BYTES);
+        let (unit, levels) = crate::dc::split_unit_leaf(bytes, LEAF_BYTES);
+        assert!(unit > LEAF_BYTES / 2 && unit <= LEAF_BYTES);
+        assert!(levels > 0 && levels <= MAX_LOG);
+        assert!(unit <= usize::MAX >> levels);
+        let k = unit << (levels - 1);
+        assert!(k > 0 && k <= MAX_BYTES);
+        assert!(bytes > k && bytes <= 2 * k);
+        let hi = split_high_bytes(bytes, k);
+        assert!(hi > 0 && hi <= k);
+        assert_eq!(hi + k, bytes);
+    }
+
+    /// Inductive step for an arbitrary level and subtree size. Includes the
+    /// skip case, both split children and the base case with no powers left.
+    /// This is not bounded to a small number of concrete tree depths.
+    #[kani::proof]
+    fn radix_recursive_split_bounds() {
+        let unit: usize = kani::any();
+        let i: usize = kani::any();
+        kani::assume(unit > LEAF_BYTES / 2 && unit <= LEAF_BYTES);
+        kani::assume(i < MAX_LOG);
+        assert!(unit <= usize::MAX >> i);
+        let k = unit << i;
+        let bytes: usize = kani::any();
+        kani::assume(k <= MAX_BYTES && bytes <= 2 * k);
+
+        let (first, second) = if bytes <= k {
+            (bytes, 0)
+        } else {
+            (split_high_bytes(bytes, k), k)
+        };
+        assert!(first <= k && second <= k);
+        assert_eq!(first + second, bytes);
+        if i == 0 {
+            assert!(first <= unit && second <= unit);
+            assert!(first <= LEAF_BYTES && second <= LEAF_BYTES);
+        } else {
+            let next = unit << (i - 1);
+            assert_eq!(2 * next, k);
+            assert!(first <= 2 * next && second <= 2 * next);
+        }
+    }
 }
 
 #[cfg(test)]
