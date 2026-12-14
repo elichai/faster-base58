@@ -5,7 +5,7 @@
 
 use core::mem::MaybeUninit;
 
-use crate::common::{CHUNK, DIGITS};
+use crate::common::CHUNK;
 use table::{CARRY_EVERY, MAX_COLS, MAX_GROUPS, PANEL_CHARS, ROWS};
 
 #[cfg(all(

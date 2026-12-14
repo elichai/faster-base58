@@ -230,7 +230,6 @@ faster_base58::encode::matrix::neon::carry_cold
 faster_base58::encode::matrix::neon::columns_64
 
 [aarch64 cache]
-<core::option::Option<core::option::Option<u64>>>::or_else::<<core::iter::adapters::chain::Chain<core::iter::adapters::map::Map<core::iter::adapters::filter::Filter<core::iter::sources::once::Once<&[u8]>, faster_base58::common::chunks::{closure#1}>, faster_base58::common::chunks::{closure#2}>, core::iter::adapters::map::Map<core::slice::iter::Iter<[u8; 10]>, faster_base58::common::chunks::{closure#3}>> as core::iter::traits::iterator::Iterator>::next::{closure#0}>
 faster_base58::dc::dc::<faster_base58::dc::matrix_leaf::MatrixLeaf, faster_base58::ntt::Ntt>
 faster_base58::dc::decode_value::<faster_base58::dc::matrix_leaf::MatrixLeaf, faster_base58::ntt::Ntt>
 faster_base58::matrix::convert

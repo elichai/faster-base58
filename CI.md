@@ -688,6 +688,12 @@ The native release matrix runs `cargo bench --locked --features __internals
 and has no pass/fail timing threshold. See [the timing guide](docs/constant-time.md)
 for the separate fixed-width API checks.
 
+The portability job runs `python3 scripts/check_ct.py --wasm` with
+`wasm32-unknown-unknown`. It checks the fixed-width consumers after
+fat LTO for integer division and remainder, and checks for register
+swizzles with SIMD128 enabled. This excludes the allocating trees and
+does not inspect the runtime engine's machine code.
+
 The x86-64 release job runs `python3 scripts/check_ct.py` on automatic and
-scalar-ceiling linked consumers. The optional local `--memcheck` mode
+SSE4.1-ceiling linked consumers. The optional local `--memcheck` mode
 requires Valgrind and development headers. See the [review procedure](docs/constant-time.md#linked-checks-and-taint-boundary).

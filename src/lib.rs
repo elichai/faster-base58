@@ -187,6 +187,26 @@ mod no_alloc;
 #[cfg(any(feature = "alloc", test, kani))]
 mod ntt;
 #[cfg(all(
+    any(
+        feature = "constant-time",
+        feature = "cache",
+        test,
+        feature = "__internals",
+        kani
+    ),
+    any(
+        all(
+            target_arch = "aarch64",
+            target_endian = "little",
+            target_feature = "neon"
+        ),
+        all(target_arch = "wasm32", target_feature = "simd128")
+    )
+))]
+#[cfg_attr(target_arch = "aarch64", path = "parse_neon.rs")]
+#[cfg_attr(target_arch = "wasm32", path = "parse_wasm.rs")]
+mod parse_simd;
+#[cfg(all(
     target_arch = "x86_64",
     target_feature = "sse2",
     any(
