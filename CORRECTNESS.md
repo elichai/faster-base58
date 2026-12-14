@@ -383,3 +383,7 @@ checks the column and boundary bounds, without modelling code generation.
 The scalar Kani suite in `ntt::proofs` checks the full-width two-limb add
 and subtract tail against u128, and a two-block end-around fold. Neither
 lemma models SIMD or establishes timing behavior.
+
+The radix carry tests compare the fixed and ordinary policies with a serial
+oracle, including partial quarters. See [the timing guide](docs/constant-time.md)
+for the scope of the separate `ct_radix_digit` proof.

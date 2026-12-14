@@ -41,6 +41,8 @@ mod proofs;
     target_arch = "wasm32"
 ))]
 mod radix;
+#[cfg(feature = "__internals")]
+pub use radix::{RadixCarryBench, radix_carry_bench};
 mod tables;
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 mod wasm;

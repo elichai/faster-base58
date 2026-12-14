@@ -75,3 +75,10 @@ destination twice per block. After an overflow the wrapped sum is at most
 2^(64L) − 2, so adding the overflow bit cannot overflow again. The final
 CRT carry uses the same rule. Neither the ordinary dispatcher nor the
 general Base58 API inherits a timing guarantee from these experiments.
+
+Radix correction sends each quarter's independent carry plus its correction
+carry into the next quarter. Two divisions suffice to reduce any admissible
+incoming carry below B = 58^5. Each remaining digit needs one conditional
+subtraction because both operands are below B. The Kani harness
+`ct_radix_digit` checks this last step. The caller must guarantee the full
+sum fits, including the low addend.
