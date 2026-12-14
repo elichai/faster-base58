@@ -205,6 +205,48 @@ pub(super) fn encode_64_vbmi(x: &[u8; 64], output: &mut [u8]) -> Result<usize, B
     Ok(n)
 }
 
+
+// The numeric kernels and register-only alphabet maps are shared with the
+// canonical encoder. Only the carry policy and output stores differ.
+#[cfg(feature = "constant-time")]
+pub(super) fn encode_ct_64(x: &[u8; 64]) -> [u8; 88] {
+    if has_vbmi() {
+        // SAFETY: the CPU has the features required by the VBMI wrapper.
+        return unsafe { encode_ct_64_vbmi(x) };
+    }
+    if crate::cpu::avx2() {
+        // SAFETY: the CPU has AVX2.
+        return unsafe { encode_ct_64_avx2(x) };
+    }
+    fixed::ct_64_portable(x)
+}
+
+#[cfg(feature = "constant-time")]
+#[target_feature(enable = "avx2")]
+fn encode_ct_64_avx2(x: &[u8; 64]) -> [u8; 88] {
+    let t = cols_avx2_body!(x, &TABLE_64, 64, 16, 24);
+    let c = lanes(&fixed::carry_ct::<24, 22, 4>(&t));
+    let d = [group(c[0], c[1]), group(c[2], c[3]), group(c[4], c[5])];
+    let mut out = [0; 88];
+    store(out.first_chunk_mut().unwrap(), shift(alphabet(d[0]), 8));
+    store(out[24..].first_chunk_mut().unwrap(), alphabet(d[1]));
+    store(out[56..].first_chunk_mut().unwrap(), alphabet(d[2]));
+    out
+}
+
+#[cfg(feature = "constant-time")]
+#[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl,avx512vbmi")]
+fn encode_ct_64_vbmi(x: &[u8; 64]) -> [u8; 88] {
+    let t = cols_512_body!(x, &TABLE_64, 64, 16, 24);
+    let c = lanes(&fixed::carry_ct::<24, 22, 4>(&t));
+    let d = [group(c[0], c[1]), group(c[2], c[3]), group(c[4], c[5])];
+    let mut out = [0; 88];
+    store(out.first_chunk_mut().unwrap(), shift_vbmi(alphabet_vbmi(d[0]), 8));
+    store(out[24..].first_chunk_mut().unwrap(), alphabet_vbmi(d[1]));
+    store(out[56..].first_chunk_mut().unwrap(), alphabet_vbmi(d[2]));
+    out
+}
+
 /// The alphabet in two 32-byte halves, zero past its end.
 const ALPHABET_64: [[u8; 32]; 2] = {
     let mut t = [[0; 32]; 2];
