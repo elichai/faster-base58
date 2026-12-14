@@ -652,14 +652,18 @@ fn wrapped(
     k: &Kernels,
     fb: Option<(&Prepared, &[i32])>,
 ) {
-    wrapped_policy::<false>(out, a, b, scratch, t, k, fb);
+    wrapped_policy(out, a, b, scratch, t, k, fb, false);
 }
 
 #[allow(
     clippy::too_many_arguments,
     reason = "same arguments as the existing wrapped NTT entry"
 )]
-fn wrapped_policy<const CT: bool>(
+// The policy is public, selected by the entry point, never by operand data.
+// When both variants are reachable, keep the expensive orchestration shared.
+// The regular build can still specialize away the unused policy.
+#[cfg_attr(feature = "__internals", inline(never))]
+fn wrapped_policy(
     out: &mut [u64],
     a: &[u64],
     b: &[u64],
@@ -667,6 +671,7 @@ fn wrapped_policy<const CT: bool>(
     t: &Tables,
     k: &Kernels,
     fb: Option<(&Prepared, &[i32])>,
+    ct: bool,
 ) {
     let l = out.len();
     let n = 2 * l;
@@ -674,13 +679,21 @@ fn wrapped_policy<const CT: bool>(
     let (fa, scratch) = scratch.split_at_mut(l);
     let (fold_b, scratch) = scratch.split_at_mut(l);
     let a = if a.len() > l {
-        mul::fold_wrapped_policy::<CT>(fa, a);
+        if ct {
+            mul::fold_wrapped_policy::<true>(fa, a);
+        } else {
+            mul::fold_wrapped(fa, a);
+        }
         &*fa
     } else {
         a
     };
     let b = if fb.is_none() && b.len() > l {
-        mul::fold_wrapped_policy::<CT>(fold_b, b);
+        if ct {
+            mul::fold_wrapped_policy::<true>(fold_b, b);
+        } else {
+            mul::fold_wrapped(fold_b, b);
+        }
         &*fold_b
     } else {
         b
@@ -703,7 +716,7 @@ fn wrapped_policy<const CT: bool>(
         (k.inverse)(r, p, tw);
     }
     (k.garner)([&mut *r1, &mut *r2, &mut *r3]);
-    crt::carry_wrapped::<CT>(out, [r1, r2, r3]);
+    crt::carry_wrapped(out, [r1, r2, r3], ct);
 }
 
 fn wrapped_storage(l: usize) -> usize {
@@ -754,7 +767,7 @@ impl WrappedCarryBench {
     /// Compare the current and fixed-work folding/end-around-carry policies.
     pub fn run<const CT: bool>(&mut self, out: &mut [u64], a: &[u64], b: &[u64]) {
         assert_eq!(out.len(), self.len);
-        wrapped_policy::<CT>(
+        wrapped_policy(
             out,
             a,
             b,
@@ -762,6 +775,7 @@ impl WrappedCarryBench {
             &self.tables,
             &self.kernels,
             None,
+            CT,
         );
     }
 }

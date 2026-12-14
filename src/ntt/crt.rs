@@ -61,23 +61,21 @@ pub(crate) fn carry(out: &mut [u64], r: [&[i32]; 3]) {
 
 /// [`carry`] of `2 L` coefficients modulo `β^L - 1`, for `L = out.len()`: the carry out of
 /// the top limb wraps to the bottom. Writes some value in `[0, β^L - 1]`.
-pub(crate) fn carry_wrapped<const CT: bool>(out: &mut [u64], r: [&[i32]; 3]) {
+pub(crate) fn carry_wrapped(out: &mut [u64], r: [&[i32]; 3], ct: bool) {
     let c = carry_out(out, r);
     // `c β^L ≡ c`. A carry out of that addition wraps once more, onto a value that is now
     // at most `β^L - 2`, so it stops there.
     // The coefficient bound implies c < 2^57. No secret-dependent conversion check
     // is needed in the CT specialization.
-    let c = if CT {
-        c as u64
-    } else {
-        u64::try_from(c).expect("the carry is below 2^57")
-    };
-    let carry = crate::mul::add_assign_policy::<CT>(out, &[c]);
-    if CT {
+    if ct {
+        let carry = crate::mul::add_assign_policy::<true>(out, &[c as u64]);
         let _ = crate::mul::add_assign_policy::<true>(out, &[u64::from(carry)]);
-    } else if carry {
-        let carry = crate::mul::add_assign(out, &[1]);
-        debug_assert!(!carry);
+    } else {
+        let c = u64::try_from(c).expect("the carry is below 2^57");
+        if crate::mul::add_assign(out, &[c]) {
+            let carry = crate::mul::add_assign(out, &[1]);
+            debug_assert!(!carry);
+        }
     }
 }
 
@@ -173,9 +171,9 @@ mod tests {
             let [r1, r2, r3] = &mut r;
             portable::garner([r1, r2, r3]);
             let mut got = [0];
-            carry_wrapped::<false>(&mut got, [&r[0], &r[1], &r[2]]);
+            carry_wrapped(&mut got, [&r[0], &r[1], &r[2]], false);
             let mut fixed = [0];
-            carry_wrapped::<true>(&mut fixed, [&r[0], &r[1], &r[2]]);
+            carry_wrapped(&mut fixed, [&r[0], &r[1], &r[2]], true);
             assert_eq!(fixed, got);
             // The carry pass permits both zero representatives.
             assert_eq!(got[0] as u128 % (beta - 1), total % (beta - 1));

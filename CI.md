@@ -687,3 +687,8 @@ The native release matrix runs `cargo bench --locked --features __internals
 --bench ct_ntt_tune`. The warm timing comparison includes an A/A control
 and has no pass/fail timing threshold. See [the timing guide](docs/constant-time.md)
 for the separate fixed-width API checks.
+
+The linked NTT fixture builds three modes under the release profile. To
+repeat without LTO, set `CARGO_PROFILE_RELEASE_LTO=off` for the whole
+[fixture loop](docs/constant-time.md#shared-code-and-linked-size). Use a
+separate target directory for each profile.
