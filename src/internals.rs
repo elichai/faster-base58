@@ -33,6 +33,13 @@ pub use crate::encode::matrix::internals::{
 pub use crate::encode::{Leaves, encode_batched, encode_tuned};
 pub use crate::matrix::internals::{decode_matrix, decode_matrix_portable};
 pub use crate::mul::{fold_wrapped, ifma_threshold, mul_with, scratch_len};
+#[cfg(feature = "__internals")]
+pub use crate::ntt::WrappedCarryBench;
+
+/// Measurement hook for variable-time vs fixed-work binary addition.
+pub fn add_carry_bench<const CT: bool>(a: &mut [u64], b: &[u64]) -> bool {
+    crate::mul::add_assign_policy::<CT>(a, b)
+}
 
 /// Significant-byte range for general matrix encoding (`encode_matrix`).
 pub const MATRIX_ENCODE_MIN_BYTES: usize = crate::encode::matrix::entry::MATRIX_MIN;

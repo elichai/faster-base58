@@ -66,3 +66,12 @@ Independent BigInt arithmetic-model checks during authoring: 1,515 32-byte
 and 2,027 64-byte encode/roundtrip cases (including binary power boundaries),
 plus 2,000 random full-width alphabet strings at each size checked against
 exact integer decoding and overflow. This is not execution of the Rust code.
+
+## Internal multiplication experiments
+
+The wrapped multiplier treats operand lengths, transform shape, backend,
+preparation state and policy as public. Its fixed-work fold scans the whole
+destination twice per block. After an overflow the wrapped sum is at most
+2^(64L) − 2, so adding the overflow bit cannot overflow again. The final
+CRT carry uses the same rule. Neither the ordinary dispatcher nor the
+general Base58 API inherits a timing guarantee from these experiments.

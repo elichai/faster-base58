@@ -144,3 +144,31 @@ fn polynomial_plan_bounds() {
         assert_eq!(plan.nega[0], 2 * plan.nega[1]);
     }
 }
+
+/// Two unconstrained limbs exercise both the common prefix and the full
+/// carry/borrow tail. The result and outgoing bit must match native u128.
+#[kani::proof]
+#[kani::unwind(4)]
+fn ct_limb_tail() {
+    let x: u128 = kani::any();
+    let y: u64 = kani::any();
+    let mut sum = [x as u64, (x >> 64) as u64];
+    let mut diff = sum;
+    let carry = crate::mul::add_assign_policy::<true>(&mut sum, &[y]);
+    let borrow = crate::mul::sub_assign_policy::<true>(&mut diff, &[y]);
+    let join = |a: [u64; 2]| a[0] as u128 | ((a[1] as u128) << 64);
+    assert_eq!((join(sum), carry), x.overflowing_add(y as u128));
+    assert_eq!((join(diff), borrow), x.overflowing_sub(y as u128));
+}
+
+/// A two-block fold retains both zero representatives and propagates
+/// exactly one end-around carry, even on an all-ones operand.
+#[kani::proof]
+#[kani::unwind(4)]
+fn ct_end_around() {
+    let input: [u64; 2] = kani::any();
+    let mut out = [0];
+    crate::mul::fold_wrapped_policy::<true>(&mut out, &input);
+    let total = input[0] as u128 + input[1] as u128;
+    assert_eq!(out[0], (total as u64) + ((total >> 64) as u64));
+}

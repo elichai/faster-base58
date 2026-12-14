@@ -113,6 +113,11 @@ harness = false
 required-features = ["__internals"]
 
 [[bench]]
+name = "ct_ntt_tune"
+harness = false
+required-features = ["__internals"]
+
+[[bench]]
 name = "radix_tune"
 harness = false
 required-features = ["__internals"]

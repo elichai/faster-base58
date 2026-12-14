@@ -172,27 +172,47 @@ fn sum(out: &mut [u64], x: &[u64], y: &[u64]) {
 /// `a += b`, carrying through the rest of `a`. Returns the carry out of `a`.
 #[inline]
 pub fn add_assign(a: &mut [u64], b: &[u64]) -> bool {
+    add_assign_policy::<false>(a, b)
+}
+
+/// Fixed-work when CT=true; operand lengths are public.
+#[inline]
+pub(crate) fn add_assign_policy<const CT: bool>(a: &mut [u64], b: &[u64]) -> bool {
     let (lo, hi) = a.split_at_mut(b.len());
     let mut carry = false;
     for (x, &y) in lo.iter_mut().zip(b) {
         (*x, carry) = x.carrying_add(y, carry);
     }
     for x in hi {
-        if !carry {
-            break;
+        if CT {
+            (*x, carry) = x.carrying_add(0, carry);
+        } else {
+            if !carry {
+                break;
+            }
+            (*x, carry) = x.overflowing_add(1);
         }
-        (*x, carry) = x.overflowing_add(1);
     }
     carry
 }
 
 /// `out = x mod (β^L - 1)` for `L = out.len() > 0`, as some value in `[0, β^L - 1]`.
 pub fn fold_wrapped(out: &mut [u64], x: &[u64]) {
+    fold_wrapped_policy::<false>(out, x);
+}
+
+/// Fixed-work end-around carry when CT=true; both zero representations are retained.
+#[inline]
+pub(crate) fn fold_wrapped_policy<const CT: bool>(out: &mut [u64], x: &[u64]) {
     out.fill(0);
     for c in x.chunks(out.len()) {
         // `β^L ≡ 1`. Both terms are below `β^L`, so after the wrap the sum is at most
         // `β^L - 2` and adding one does not carry again.
-        if add_assign(out, c) {
+        let carry = add_assign_policy::<CT>(out, c);
+        if CT {
+            // The first addition wraps at most once; the second cannot wrap.
+            let _ = add_assign_policy::<true>(out, &[u64::from(carry)]);
+        } else if carry {
             let carry = add_assign(out, &[1]);
             debug_assert!(!carry);
         }
@@ -202,16 +222,26 @@ pub fn fold_wrapped(out: &mut [u64], x: &[u64]) {
 /// `a -= b`, borrowing through the rest of `a`. Returns the borrow out of `a`.
 #[inline]
 pub fn sub_assign(a: &mut [u64], b: &[u64]) -> bool {
+    sub_assign_policy::<false>(a, b)
+}
+
+/// Fixed-work when CT=true; operand lengths are public.
+#[inline]
+pub(crate) fn sub_assign_policy<const CT: bool>(a: &mut [u64], b: &[u64]) -> bool {
     let (lo, hi) = a.split_at_mut(b.len());
     let mut borrow = false;
     for (x, &y) in lo.iter_mut().zip(b) {
         (*x, borrow) = x.borrowing_sub(y, borrow);
     }
     for x in hi {
-        if !borrow {
-            break;
+        if CT {
+            (*x, borrow) = x.borrowing_sub(0, borrow);
+        } else {
+            if !borrow {
+                break;
+            }
+            (*x, borrow) = x.overflowing_sub(1);
         }
-        (*x, borrow) = x.overflowing_sub(1);
     }
     borrow
 }
@@ -221,6 +251,58 @@ pub(crate) mod tests {
     use super::*;
     use rand_xoshiro::Xoshiro256PlusPlus;
     use rand_xoshiro::rand_core::{Rng, SeedableRng};
+
+    #[test]
+    fn fixed_work_limb_arithmetic_matches_original() {
+        let mut rng = Xoshiro256PlusPlus::seed_from_u64(5820);
+        for n in [1, 2, 3, 7, 32, 129, 1024] {
+            for m in [0, 1, n / 2, n] {
+                for pattern in [0, 1, 2, 3] {
+                    let a: Vec<u64> = (0..n)
+                        .map(|_| match pattern {
+                            0 => 0,
+                            1 => u64::MAX,
+                            _ => rng.next_u64(),
+                        })
+                        .collect();
+                    let b: Vec<u64> = (0..m)
+                        .map(|_| match pattern {
+                            0 | 1 => 1,
+                            2 => u64::MAX,
+                            _ => rng.next_u64(),
+                        })
+                        .collect();
+                    let (mut x, mut y) = (a.clone(), a.clone());
+                    assert_eq!(
+                        add_assign(&mut x, &b),
+                        add_assign_policy::<true>(&mut y, &b)
+                    );
+                    assert_eq!(x, y);
+                    let (mut x, mut y) = (a.clone(), a);
+                    assert_eq!(
+                        sub_assign(&mut x, &b),
+                        sub_assign_policy::<true>(&mut y, &b)
+                    );
+                    assert_eq!(x, y);
+                }
+            }
+            for m in [0, n - 1, n, n + 1, 3 * n + 1] {
+                for pattern in [0, 1, 2] {
+                    let x: Vec<u64> = (0..m)
+                        .map(|_| match pattern {
+                            0 => 0,
+                            1 => u64::MAX,
+                            _ => rng.next_u64(),
+                        })
+                        .collect();
+                    let (mut a, mut b) = (vec![0; n], vec![0; n]);
+                    fold_wrapped(&mut a, &x);
+                    fold_wrapped_policy::<true>(&mut b, &x);
+                    assert_eq!(a, b);
+                }
+            }
+        }
+    }
 
     /// One row per pass, kept simple as the reference.
     pub(crate) fn reference(a: &[u64], b: &[u64]) -> Vec<u64> {
