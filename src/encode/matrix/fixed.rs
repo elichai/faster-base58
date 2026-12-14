@@ -323,10 +323,17 @@ pub(crate) fn encode_ct_64(x: &[u8; 64]) -> [u8; 88] {
     }
 }
 
-#[cfg(all(feature = "constant-time", not(any(
-    all(target_arch = "aarch64", target_endian = "little", target_feature = "neon"),
-    all(target_arch = "wasm32", target_feature = "simd128")
-))))]
+#[cfg(all(
+    feature = "constant-time",
+    not(any(
+        all(
+            target_arch = "aarch64",
+            target_endian = "little",
+            target_feature = "neon"
+        ),
+        all(target_arch = "wasm32", target_feature = "simd128")
+    ))
+))]
 pub(super) fn ct_64_portable(x: &[u8; 64]) -> [u8; 88] {
     ct_ascii(&carry_ct::<24, 22, 4>(&portable::cols(x, &TABLE_64)))
 }
@@ -373,9 +380,14 @@ pub(super) fn carry_ct<const C: usize, const R: usize, const K: usize>(
     out
 }
 
-#[cfg(all(feature = "constant-time", not(all(
-    target_arch = "aarch64", target_endian = "little", target_feature = "neon"
-))))]
+#[cfg(all(
+    feature = "constant-time",
+    not(all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    ))
+))]
 #[inline(always)]
 fn ct_ascii<const C: usize, const L: usize>(cols: &[u32; C]) -> [u8; L] {
     const { assert!(L.is_multiple_of(4) && L / 4 <= C) };

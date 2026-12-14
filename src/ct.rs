@@ -52,9 +52,14 @@ pub fn decode_64(input: &[u8; 88]) -> CtOption<[u8; 64]> {
     CtOption::new(bytes, valid)
 }
 
-#[cfg(any(test, not(all(
-    target_arch = "aarch64", target_endian = "little", target_feature = "neon"
-))))]
+#[cfg(any(
+    test,
+    not(all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    ))
+))]
 #[inline(always)]
 fn digit_to_ascii(d: u8) -> u8 {
     let ge = |n| Choice::from_u8_le(n, d).to_u8();
@@ -67,9 +72,14 @@ fn digit_to_ascii(d: u8) -> u8 {
         .wrapping_add(ge(44))
 }
 
-#[cfg(any(test, not(all(
-    target_arch = "aarch64", target_endian = "little", target_feature = "neon"
-))))]
+#[cfg(any(
+    test,
+    not(all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    ))
+))]
 #[inline(always)]
 pub(crate) fn four_digits(c: u32) -> [u8; 4] {
     let (hi, lo) = (c / 3364, c % 3364);
@@ -96,7 +106,7 @@ fn ascii_to_digit(c: u8) -> (u8, Choice) {
         let offset = c.wrapping_sub(start);
         let hit = Choice::from_u8_lt(offset, len);
         digit |= offset.wrapping_add(base) & hit.to_u8_mask();
-        valid = valid | hit;
+        valid |= hit;
     }
     (digit, valid)
 }
@@ -106,7 +116,7 @@ fn parse(input: &[u8], valid: &mut Choice) -> u64 {
     let mut value = 0u64;
     for &c in input {
         let (digit, ok) = ascii_to_digit(c);
-        *valid = *valid & ok;
+        *valid &= ok;
         value = value.wrapping_mul(58).wrapping_add(u64::from(digit));
     }
     value
@@ -147,7 +157,7 @@ fn prefix(input: &[u8], byte: u8) -> u8 {
     let mut active = Choice::TRUE;
     let mut count = 0u8;
     for &c in input {
-        active = active & Choice::from_u8_eq(c, byte);
+        active &= Choice::from_u8_eq(c, byte);
         count = count.wrapping_add(active.to_u8());
     }
     count
