@@ -90,8 +90,7 @@ fn measure<const N: usize, T>(
         }
     }
     let [a, b] = stats;
-    let t = (a.mean - b.mean)
-        / (a.variance_of_mean() + b.variance_of_mean()).sqrt();
+    let t = (a.mean - b.mean) / (a.variance_of_mean() + b.variance_of_mean()).sqrt();
     println!(
         "{name}: n/class={} mean_a={:.2}ns mean_b={:.2}ns Welch t={t:.2}",
         a.n, a.mean, b.mean

@@ -63,8 +63,7 @@ pub fn decode_64(input: &[u8; 88]) -> CtOption<[u8; 64]> {
 #[inline(always)]
 fn digit_to_ascii(d: u8) -> u8 {
     let ge = |n| Choice::from_u8_le(n, d).to_u8();
-    b'1'
-        .wrapping_add(d)
+    b'1'.wrapping_add(d)
         .wrapping_add(7 * ge(9))
         .wrapping_add(ge(17))
         .wrapping_add(ge(22))
@@ -146,7 +145,12 @@ fn decode<const N: usize, const W: usize>(input: &[u8]) -> ([u8; N], Choice) {
         overflow |= carry;
     }
     let mut bytes = [0; N];
-    for (out, limb) in bytes.as_chunks_mut::<8>().0.iter_mut().zip(limbs.into_iter().rev()) {
+    for (out, limb) in bytes
+        .as_chunks_mut::<8>()
+        .0
+        .iter_mut()
+        .zip(limbs.into_iter().rev())
+    {
         *out = limb.to_be_bytes();
     }
     (bytes, valid & !Choice::from_u64_nz(overflow))
