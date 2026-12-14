@@ -348,6 +348,10 @@ pub(super) fn ct_64_portable(x: &[u8; 64]) -> [u8; 88] {
 #[inline(always)]
 pub(super) fn carry_ct<const C: usize, const R: usize, const K: usize>(t: &[u64; C]) -> [u32; C] {
     const { assert!(K > 0 && 2 * K <= R && R <= C) };
+    #[cfg(target_arch = "wasm32")]
+    let quotient = |v| crate::ct::split::<COL_BASE>(v).0;
+    #[cfg(not(target_arch = "wasm32"))]
+    let quotient = |v: u64| v / COL_BASE;
     let start = |s: usize| s * R / K;
     let mut out = [0; C];
     let mut carries = [0u64; K];
@@ -356,7 +360,7 @@ pub(super) fn carry_ct<const C: usize, const R: usize, const K: usize>(t: &[u64;
             let j = start(s) + i;
             if j < start(s + 1) {
                 let v = t[j].wrapping_add(*carry);
-                *carry = v / COL_BASE;
+                *carry = quotient(v);
                 out[j] = column(v, *carry as u32);
             }
         }
@@ -365,7 +369,7 @@ pub(super) fn carry_ct<const C: usize, const R: usize, const K: usize>(t: &[u64;
     for s in 1..K {
         let j = start(s);
         let v = u64::from(out[j]).wrapping_add(incoming);
-        let mut q = v / COL_BASE;
+        let mut q = quotient(v);
         out[j] = column(v, q as u32);
         for digit in &mut out[j + 1..start(s + 1)] {
             let v = u64::from(*digit).wrapping_add(q);

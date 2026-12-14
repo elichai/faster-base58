@@ -18,13 +18,41 @@ B, and after the next correction it is at most one. The final result equals
 ordinary serial normalization. For 64 bytes the four segment boundaries are
 0, 5, 11, 16, 22. There is no input-dependent fallback. The decoder uses fixed
 u64 limbs and eight-digit chunks. The portable parser compares eight
-lanes in a word. AVX2 uses the same register shuffles as the ordinary
-matrix parser. A partial group is padded on the left with ASCII ones.
+lanes in a word. AVX2, NEON and Wasm SIMD128 reuse the matrix
+parser without its early error return. The SSE4.1 parser shares the AVX2
+nibble classes and uses 128-bit shuffles. A partial group is padded on the left with ASCII ones.
 Invalid lanes have bounded but unspecified values. The validity flag
 rejects the whole result. A prefix that overflows can never become
 in-range by appending nonnegative digits, even if the truncated accumulator
 subsequently wraps. The padding-aware decoder checks the canonical length
 against leading zero bytes plus significant Base58 digits.
+
+### Fixed-width backend selection
+
+| Public capability | Encode 32 | Encode 64 | Decode 44 or 88 characters |
+|---|---|---|---|
+| Portable | scalar | scalar | packed scalar |
+| x86-64 SSE4.1 | scalar | scalar | 16-byte SSSE3 shuffles and SSE4.1 test |
+| x86-64 AVX2 | scalar | AVX2 | 32-byte AVX2 shuffles |
+| x86-64 AVX2 + AVX-512F/BW/VL/VBMI | scalar | VBMI | AVX2 |
+| Little-endian AArch64 NEON | NEON | NEON | 16-byte register tables |
+| Wasm SIMD128 | scalar | SIMD128 | 16-byte swizzles |
+
+x86 uses the existing runtime feature checks in descending order.
+SSSE3 alone and SSE4.2 have no separate dispatch. AVX-512F alone does
+not select VBMI. NEON and SIMD128 are compile-time choices. The parsers
+write full blocks even on error. For at most 88 characters, the 24-group
+scratch array covers either six 16-byte blocks or three 32-byte blocks.
+A shorter head is copied using its public length. Secret indices select
+lanes inside registers. Instruction timing, Wasm engine lowering and
+the target's data-independent timing configuration require separate review.
+
+Wasm fixed encoding uses the high half of a reciprocal product and a
+single masked correction for carry and scalar digit extraction. For
+divisor D and M = 2^64, floor((M−1)/D) differs from M/D by at most
+one. Multiplying by an input below M and dividing by M leaves an error
+below one. Review the emitted multiply helper and engine code as well
+as the absence of integer division on payloads.
 
 ## Verification before claiming constant-time
 
@@ -77,7 +105,7 @@ objdump, a C compiler, Valgrind and its headers. Without the flag the
 script only builds and inspects code. It uses the pinned rustc, a locked
 no-default-feature CT build, generic release, opt-level 3, fat LTO and
 16 consumer codegen units. The second build uses the existing fuzz ISA
-ceiling to exclude AVX2 and VBMI. Inspect both .asm files in
+ceiling to exclude AVX2 and VBMI and exercise SSE4.1 where available. Inspect both .asm files in
 `target/ct-review` after compiler changes.
 
 The consumer directly repeats ordinary Rust calls to the numeric APIs
@@ -98,7 +126,7 @@ separate timing example exercises valid, overflow and invalid-position
 classes. Inspect the positive control and repeat on quiet hardware.
 
 Portable validity and overflow use a single OR reduction before conversion
-to Choice. AVX2 converts its aggregate test once and combines it with
+to Choice. Each SIMD parser converts its aggregate test once and combines it with
 overflow. Prefix equality is cumulative, since a mismatch must disable
 every subsequent contribution. Revealing a canonical suffix or returning
 an ordinary first-error index is a separate declassification decision.

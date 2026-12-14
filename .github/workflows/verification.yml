@@ -172,6 +172,7 @@ jobs:
       - run: sudo apt-get install -y gcc-aarch64-linux-gnu
       - run: rustc -vV
       - run: rustup target add wasm32-unknown-unknown aarch64-unknown-linux-gnu thumbv7em-none-eabi x86_64-unknown-none
+      - run: python3 scripts/check_ct.py --wasm
       - run: rustup component add llvm-tools
       - run: cargo hack build --locked --lib --feature-powerset --target wasm32-unknown-unknown
       - run: cargo hack clippy --locked --lib --feature-powerset --target wasm32-unknown-unknown -- -D warnings

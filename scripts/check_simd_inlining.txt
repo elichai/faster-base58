@@ -68,8 +68,6 @@ faster_base58::encode::stack::write_base4
 <<std::sync::once::Once>::call_once_force<<std::sync::once_lock::OnceLock<faster_base58::ntt::tables::Tables>>::initialize<<std::sync::once_lock::OnceLock<faster_base58::ntt::tables::Tables>>::get_or_init<<faster_base58::ntt::tables::Tables>::cached::{closure#0}::{closure#0}>::{closure#0}, !>::{closure#0}>::{closure#0} as core::ops::function::FnOnce<(&std::sync::once::OnceState,)>>::call_once::{shim:vtable#0}
 <alloc::raw_vec::RawVec<faster_base58::matrix::table::Panel>>::grow_one
 core::ptr::drop_glue::<faster_base58::ntt::tables::Tables>
-<faster_base58::encode::matrix::table::Table>::new
-<faster_base58::matrix::table::Table>::new
 <std::sync::once::Once>::call_once_force::<<std::sync::once_lock::OnceLock<faster_base58::encode::matrix::table::Table>>::initialize<<std::sync::once_lock::OnceLock<faster_base58::encode::matrix::table::Table>>::get_or_init<faster_base58::encode::matrix::table::cached::get::{closure#1}::{closure#0}>::{closure#0}, !>::{closure#0}>::{closure#0}
 <std::sync::once::Once>::call_once_force::<<std::sync::once_lock::OnceLock<faster_base58::matrix::table::Table>>::initialize<<std::sync::once_lock::OnceLock<faster_base58::matrix::table::Table>>::get_or_init<faster_base58::matrix::table::cached::get::{closure#1}::{closure#0}>::{closure#0}, !>::{closure#0}>::{closure#0}
 <std::sync::once::Once>::call_once_force::<<std::sync::once_lock::OnceLock<faster_base58::ntt::tables::Tables>>::initialize<<std::sync::once_lock::OnceLock<faster_base58::ntt::tables::Tables>>::get_or_init<<faster_base58::ntt::tables::Tables>::cached::{closure#0}::{closure#0}>::{closure#0}, !>::{closure#0}>::{closure#0}
@@ -191,6 +189,8 @@ faster_base58::mul_ifma::avx512::kernel_tf::<11>
 faster_base58::mul_ifma::avx512::kernel_tf::<12>
 
 [x86_64 cache]
+<faster_base58::matrix::table::Table>::new
+<faster_base58::encode::matrix::table::Table>::new
 faster_base58::dc::dc::<faster_base58::dc::horner::HornerLeaf, faster_base58::ntt::Ntt>
 faster_base58::dc::decode_value::<faster_base58::dc::horner::HornerLeaf, faster_base58::ntt::Ntt>
 faster_base58::dc::mul_add_chunks
