@@ -2,7 +2,7 @@
 //! allocation, transform and power. No trimming or canonical prefix handling.
 //! Only optimized builds without overflow instrumentation are audit candidates.
 
-use super::{Arithmetic, BASE, Kernels, MAX_LOG, Plan};
+use super::{Arithmetic, Kernels, MAX_LOG, Plan};
 use crate::ct::{self, Choice};
 use crate::dc::Multiplier;
 use crate::ntt::{Ntt, transform};
@@ -32,8 +32,7 @@ fn radix_leaf(bytes: &[u8], digits: &mut [u32]) {
         let mut carry = byte as u64;
         for d in &mut *digits {
             let x = (*d as u64) * 256 + carry;
-            *d = (x % BASE as u64) as u32;
-            carry = x / BASE as u64;
+            (carry, *d) = super::split_radix(x);
         }
     }
 }
@@ -55,8 +54,12 @@ pub fn encode_ct_ntt(input: &[u8]) -> Option<Vec<u8>> {
     let mut text = Vec::with_capacity(blocks * CHARS);
     for &d in digits[..blocks * DIGITS].iter().rev() {
         const COLUMN: u32 = 58u32.pow(4);
-        text.push(ct::digit_to_ascii((d / COLUMN) as u8));
-        text.extend(ct::four_digits(d % COLUMN));
+        #[cfg(target_arch = "wasm32")]
+        let (first, rest) = ct::split::<{ COLUMN as u64 }>(u64::from(d));
+        #[cfg(not(target_arch = "wasm32"))]
+        let (first, rest) = (d / COLUMN, d % COLUMN);
+        text.push(ct::digit_to_ascii(first as u8));
+        text.extend(ct::four_digits(rest));
     }
     Some(text)
 }

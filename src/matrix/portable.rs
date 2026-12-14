@@ -1,6 +1,6 @@
 //! Plain-Rust kernels: the fallback without NEON, and the reference in tests.
 
-use super::DIGITS;
+use crate::common::DIGITS;
 
 /// Groups `digits` in fours from the end, least significant group first. A short first
 /// group is padded with zero digits. Returns whether every byte is a base58 digit.

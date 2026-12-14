@@ -800,6 +800,18 @@ fn fold_cyclic(dst: &mut [i32], digits: &[u32], p: Prime) {
     }
 }
 
+// In the experimental Wasm build use one carry implementation for both
+// public policies. This keeps dispatch outside the four inner chains.
+#[inline(always)]
+fn split_radix(value: u64) -> (u64, u32) {
+    core::cfg_select! {
+        all(target_arch = "wasm32", feature = "constant-time", feature = "__internals") => {
+            crate::ct::split::<{ BASE as u64 }>(value)
+        }
+        _ => { (value / BASE as u64, (value % BASE as u64) as u32) }
+    }
+}
+
 /// `out` = the coefficients `lo + BASE * hi` from `coef(i)` plus the first `add_len`
 /// digits of `out`, in base `BASE`. The value must fit `out`.
 fn carry(out: &mut [u32], coef: impl Fn(usize) -> (u64, u64), add_len: usize) {
@@ -812,8 +824,9 @@ fn carry_policy(out: &mut [u32], coef: impl Fn(usize) -> (u64, u64), add_len: us
         let add = if i < add_len { *digit as u64 } else { 0 };
         let (lo, hi) = coef(i);
         let value = lo + carry + add;
-        *digit = (value % BASE as u64) as u32;
-        value / BASE as u64 + hi
+        let (q, r) = split_radix(value);
+        *digit = r;
+        q + hi
     };
     let s = out.len() / K;
     let mut carries = [0; K];
@@ -872,8 +885,7 @@ fn correct_quarters(out: &mut [u32], carries: [u64; 4]) {
         let (head, tail) = digits.split_at_mut(digits.len().min(2));
         for digit in head {
             let v = u64::from(*digit).wrapping_add(incoming);
-            *digit = (v % B) as u32;
-            incoming = v / B;
+            (incoming, *digit) = split_radix(v);
         }
         for digit in tail {
             (*digit, incoming) = correct_digit(*digit, incoming);
