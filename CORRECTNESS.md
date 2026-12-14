@@ -390,5 +390,7 @@ for the scope of the separate `ct_radix_digit` proof.
 
 The fixed-width decoder tests all 256 values in each packed lane and
 compare portable and dispatched accumulation across partial blocks.
+The SSE4.1 test forces its parser after feature detection and checks
+every byte at every position around both 16- and 32-byte boundaries.
 The [linked review and taint driver](docs/constant-time.md#linked-checks-and-taint-boundary)
 supplement arithmetic checks and do not establish constant-time behavior.

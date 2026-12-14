@@ -80,13 +80,41 @@ fn digit_to_ascii(d: u8) -> u8 {
 ))]
 #[inline(always)]
 pub(crate) fn four_digits(c: u32) -> [u8; 4] {
-    let (hi, lo) = (c / 3364, c % 3364);
-    [
-        digit_to_ascii((hi / 58) as u8),
-        digit_to_ascii((hi % 58) as u8),
-        digit_to_ascii((lo / 58) as u8),
-        digit_to_ascii((lo % 58) as u8),
-    ]
+    #[cfg(target_arch = "wasm32")]
+    {
+        let (hi, lo) = split::<3364>(u64::from(c));
+        let (a, b) = split::<58>(hi);
+        let (d, e) = split::<58>(u64::from(lo));
+        [a as u8, b as u8, d as u8, e as u8].map(digit_to_ascii)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let (hi, lo) = (c / 3364, c % 3364);
+        [
+            digit_to_ascii((hi / 58) as u8),
+            digit_to_ascii((hi % 58) as u8),
+            digit_to_ascii((lo / 58) as u8),
+            digit_to_ascii((lo % 58) as u8),
+        ]
+    }
+}
+
+/// Wasm retains integer division even with a constant divisor. With M = 2^64,
+/// r = floor((M-1)/D) satisfies 0 < M/D - r <= 1. For v < M the high
+/// half of v*r therefore underestimates floor(v/D) by at most one.
+/// q*D <= v and the residual is below 2*D. One correction suffices.
+#[cfg(any(target_arch = "wasm32", test))]
+#[inline(always)]
+pub(crate) fn split<const D: u64>(v: u64) -> (u64, u32) {
+    const { assert!(D > 1 && D <= u32::MAX as u64) };
+    let r = const { u64::MAX / D };
+    let q = (u128::from(v).wrapping_mul(u128::from(r)) >> 64) as u64;
+    let rem = v.wrapping_sub(q.wrapping_mul(D));
+    let extra = u64::from((!Choice::from_u64_lt(rem, D)).to_u8());
+    (
+        q.wrapping_add(extra),
+        rem.wrapping_sub(extra.wrapping_mul(D)) as u32,
+    )
 }
 
 /// Append a public-width group. For any u64 carry and limb,
@@ -152,17 +180,35 @@ fn scalar(input: &[u8], limbs: &mut [u64]) -> Choice {
     !Choice::from_u64_nz(bad)
 }
 
-#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+#[cfg(any(
+    all(target_arch = "x86_64", target_feature = "sse2"),
+    all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    ),
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
 #[inline(always)]
 fn grouped(input: &[u8], limbs: &mut [u64]) -> Choice {
-    // The parser writes at most 24 groups for our public bound.
-    // Invalid lanes never index memory.
-    if !crate::cpu::avx2() || input.len() > 88 {
+    // Each parser writes complete blocks, including a left-padded tail.
+    // Up to 88 bytes need at most 24 groups for both block sizes.
+    if input.len() > 88 {
         return scalar(input, limbs);
     }
     let mut groups = [0u32; 24];
-    // SAFETY: AVX2 was detected above.
-    let ok = unsafe { crate::parse_x86::parse_avx2(input, &mut groups) };
+    #[cfg(target_arch = "x86_64")]
+    let ok = if crate::cpu::avx2() {
+        // SAFETY: AVX2 was detected above.
+        unsafe { crate::parse_x86::parse_avx2(input, &mut groups) }
+    } else if crate::cpu::sse41() {
+        // SAFETY: SSE4.1 includes the SSSE3 shuffles used by this parser.
+        unsafe { crate::parse_x86::parse_sse41(input, &mut groups) }
+    } else {
+        return scalar(input, limbs);
+    };
+    #[cfg(not(target_arch = "x86_64"))]
+    let ok = crate::parse_simd::parse(input, &mut groups);
     let valid = Choice::from_u8_lsb(ok as u8);
     let mut overflow = 0;
     // Combine two groups per Horner step. Even arbitrary u32 parser
@@ -184,10 +230,14 @@ fn grouped(input: &[u8], limbs: &mut [u64]) -> Choice {
 fn decode<const N: usize, const W: usize>(input: &[u8]) -> ([u8; N], Choice) {
     const { assert!(N == 8 * W && W > 0) };
     let mut limbs = [0u64; W];
-    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-    let valid = grouped(input, &mut limbs);
-    #[cfg(not(all(target_arch = "x86_64", target_feature = "sse2")))]
-    let valid = scalar(input, &mut limbs);
+    let valid = core::cfg_select! {
+        any(
+            all(target_arch = "x86_64", target_feature = "sse2"),
+            all(target_arch = "aarch64", target_endian = "little", target_feature = "neon"),
+            all(target_arch = "wasm32", target_feature = "simd128")
+        ) => { grouped(input, &mut limbs) }
+        _ => { scalar(input, &mut limbs) }
+    };
     let mut bytes = [0; N];
     for (out, limb) in bytes
         .as_chunks_mut::<8>()
@@ -319,6 +369,33 @@ mod tests {
     use crate::common::{ALPHABET, DIGITS};
 
     #[test]
+    fn reciprocal_boundaries() {
+        fn check<const D: u64>() {
+            let mut x = 58u64;
+            for _ in 0..4096 {
+                x = x.wrapping_mul(6364136223846793005).wrapping_add(1);
+                let multiple = x - x % D;
+                for v in [
+                    x,
+                    multiple.wrapping_sub(1),
+                    multiple,
+                    multiple + 1,
+                    u64::MAX,
+                    0,
+                    D - 1,
+                    D,
+                ] {
+                    assert_eq!(split::<D>(v), (v / D, (v % D) as u32));
+                }
+            }
+        }
+        check::<58>();
+        check::<3364>();
+        check::<{ 58u64.pow(4) }>();
+        check::<{ 58u64.pow(5) }>();
+    }
+
+    #[test]
     fn alphabet_exhaustive() {
         for (i, &c) in ALPHABET.iter().enumerate() {
             assert_eq!(digit_to_ascii(i as u8), c);
@@ -333,6 +410,35 @@ mod tests {
                 if digit != 0xff {
                     assert_eq!(value, u64::from(digit) * 58u64.pow(7 - pos as u32));
                 }
+            }
+        }
+    }
+
+    // Exercise SSE4.1 even when the host normally picks AVX2.
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    #[test]
+    fn sse41_groups_and_validity() {
+        if !crate::cpu::sse41() {
+            return;
+        }
+        let mut text = [b'1'; 33];
+        for len in [1, 15, 16, 17, 31, 32, 33] {
+            for pos in 0..len {
+                for c in 0..=u8::MAX {
+                    text[pos] = c;
+                    let mut groups = [0; 12];
+                    // SAFETY: SSE4.1 was detected above.
+                    let ok = unsafe { crate::parse_x86::parse_sse41(&text[..len], &mut groups) };
+                    let digit = DIGITS[c as usize];
+                    assert_eq!(ok, digit != 0xff);
+                    if ok {
+                        let mut expected = [0; 12];
+                        let i = len - 1 - pos;
+                        expected[i / 4] = u32::from(digit) * 58u32.pow((i % 4) as u32);
+                        assert_eq!(groups, expected);
+                    }
+                }
+                text[pos] = b'1';
             }
         }
     }
