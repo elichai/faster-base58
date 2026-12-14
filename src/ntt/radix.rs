@@ -921,6 +921,13 @@ fn split_high_bytes(bytes: usize, k: usize) -> usize {
     bytes - k
 }
 
+/// Skip a power when the entire input fits in its low child.
+#[inline]
+fn recursive_split(bytes: usize, k: usize) -> Option<usize> {
+    debug_assert!(bytes <= 2 * k);
+    (bytes > k).then(|| split_high_bytes(bytes, k))
+}
+
 /// Convert a subtree exactly to trimmed base-`BASE` digits.
 ///
 /// With largest remaining power `256^k`, the entry invariant is `x.len() <= 2*k`.
@@ -940,11 +947,10 @@ fn convert(
     let Some((p, smaller)) = powers.split_last() else {
         return leaf_into(x, out);
     };
-    debug_assert!(x.len() <= 2 * p.bytes);
-    if x.len() <= p.bytes {
+    let Some(high_bytes) = recursive_split(x.len(), p.bytes) else {
         return convert(x, smaller, leaf_cap, arithmetic, out);
-    }
-    let (hi, lo) = x.split_at(split_high_bytes(x.len(), p.bytes));
+    };
+    let (hi, lo) = x.split_at(high_bytes);
     // Place `lo` in `out[..half]` and `hi` in `out[half..]` so both children share
     // `out` with no separate scratch buffer.
     let half = inplace_capacity(leaf_cap, smaller);
@@ -1004,11 +1010,21 @@ mod proofs {
     #[kani::unwind(27)]
     fn radix_root_split_bounds() {
         let bytes: usize = kani::any();
-        kani::assume(bytes > LEAF_BYTES && bytes <= MAX_BYTES);
+        kani::assume(bytes <= MAX_BYTES);
         let (unit, levels) = crate::dc::split_unit_leaf(bytes, LEAF_BYTES);
+        if bytes <= LEAF_BYTES {
+            assert_eq!((unit, levels), (bytes, 0));
+            return;
+        }
+        kani::cover!(bytes == LEAF_BYTES + 1, "minimum split");
+        kani::cover!(bytes == MAX_BYTES, "preliminary cap");
         assert!(unit > LEAF_BYTES / 2 && unit <= LEAF_BYTES);
         assert!(levels > 0 && levels <= MAX_LOG as usize);
+        assert!(levels <= crate::dc::MAX_LEVELS);
         assert!(unit <= usize::MAX >> levels);
+        // Characterize ceil(bytes / 2^levels) without symbolic division.
+        assert!(((unit - 1) << levels) < bytes && bytes <= (unit << levels));
+        assert!((LEAF_BYTES << (levels - 1)) < bytes);
         let k = unit << (levels - 1);
         assert!(k > 0 && k <= MAX_BYTES);
         assert!(bytes > k && bytes <= 2 * k);
@@ -1031,11 +1047,20 @@ mod proofs {
         let bytes: usize = kani::any();
         kani::assume(k <= MAX_BYTES && bytes <= 2 * k);
 
-        let (first, second) = if bytes <= k {
-            (bytes, 0)
-        } else {
-            (split_high_bytes(bytes, k), k)
+        let (first, second) = match recursive_split(bytes, k) {
+            None => {
+                assert!(bytes <= k);
+                kani::cover!(bytes == k && i > 0, "skip at equality");
+                (bytes, 0)
+            }
+            Some(hi) => {
+                assert!(hi > 0 && hi < bytes);
+                kani::cover!(bytes == k + 1 && i == 0, "one-byte high leaf");
+                kani::cover!(bytes == 2 * k && i > 0, "balanced internal split");
+                (hi, bytes - hi)
+            }
         };
+        assert_eq!(second, if bytes > k { k } else { 0 });
         assert!(first <= k && second <= k);
         assert_eq!(first + second, bytes);
         if i == 0 {
@@ -1043,6 +1068,7 @@ mod proofs {
             assert!(first <= LEAF_BYTES && second <= LEAF_BYTES);
         } else {
             let next = unit << (i - 1);
+            assert!(next <= MAX_BYTES);
             assert_eq!(2 * next, k);
             assert!(first <= 2 * next && second <= 2 * next);
         }
