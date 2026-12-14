@@ -73,3 +73,42 @@ pub(crate) fn parse_avx2(digits: &[u8], groups: &mut [u32]) -> bool {
     }
     _mm256_testz_si256(bad, _mm256_set1_epi8(0x1F)) != 0
 }
+
+/// The same class bits and group order as `parse_avx2` on 16-byte blocks.
+/// Only used for CT decoding below the AVX2 tier.
+#[cfg(feature = "constant-time")]
+#[target_feature(enable = "sse4.1")]
+pub(crate) fn parse_sse41(digits: &[u8], groups: &mut [u32]) -> bool {
+    // SAFETY: all three tables contain 16 bytes.
+    let table = |t: &[u8; 16]| unsafe { _mm_loadu_si128(t.as_ptr().cast()) };
+    let (lo, hi, off) = (table(&LO), table(&HI), table(&OFF));
+    let mask = _mm_set1_epi8(15);
+    let mut bad = _mm_setzero_si128();
+    let mut block = |bytes: &[u8; 16], out: &mut [u32; 4]| {
+        let v = table(bytes);
+        let h = _mm_and_si128(_mm_srli_epi16::<4>(v), mask);
+        let m = _mm_and_si128(
+            _mm_shuffle_epi8(lo, _mm_and_si128(v, mask)),
+            _mm_shuffle_epi8(hi, h),
+        );
+        bad = _mm_or_si128(bad, m);
+        let extra = _mm_min_epu8(_mm_and_si128(m, _mm_set1_epi8(0x60)), _mm_set1_epi8(1));
+        let x = _mm_sub_epi8(_mm_sub_epi8(v, _mm_shuffle_epi8(off, h)), extra);
+        let pairs = _mm_maddubs_epi16(x, _mm_set1_epi16(0x013a));
+        let g = _mm_madd_epi16(pairs, _mm_set1_epi32(0x0001_0d24));
+        // SAFETY: four u32 lanes fit exactly.
+        unsafe { _mm_storeu_si128(out.as_mut_ptr().cast(), _mm_shuffle_epi32::<0x1b>(g)) };
+    };
+    let (head, full) = digits.as_rchunks::<16>();
+    let (out, _) = groups.as_chunks_mut::<4>();
+    assert!(out.len() >= digits.len().div_ceil(16));
+    for (bytes, dst) in full.iter().rev().zip(out.iter_mut()) {
+        block(bytes, dst);
+    }
+    if !head.is_empty() {
+        let mut padded = [b'1'; 16];
+        padded[16 - head.len()..].copy_from_slice(head);
+        block(&padded, &mut out[full.len()]);
+    }
+    _mm_testz_si128(bad, _mm_set1_epi8(0x1f)) != 0
+}

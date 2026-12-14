@@ -1,6 +1,6 @@
 //! Linked release consumer. The public repeat count amortizes timer overhead.
+use core::hint::black_box;
 use faster_base58::ct;
-use std::hint::black_box;
 macro_rules! probe {
     ($name:ident,$size:literal,$f:ident) => {
         #[unsafe(no_mangle)]
