@@ -97,6 +97,20 @@ jobs:
         run: |
           cargo bench --locked --features __internals --bench ct_ntt_tune | tee "$RUNNER_TEMP/ct-ntt-tune.md"
           cat "$RUNNER_TEMP/ct-ntt-tune.md" >> "$GITHUB_STEP_SUMMARY"
+      - name: Linked NTT policy size (informational)
+        if: matrix.caches.name == 'off' && matrix.profile.name == 'release'
+        run: |
+          {
+            echo '| mode | .text bytes | .rodata bytes | file bytes |'
+            echo '|---|---:|---:|---:|'
+            for mode in fast fixed both; do
+              CT_SIZE_MODE="$mode" cargo build --locked --release --features __internals --example ct_ntt_size
+              binary=target/release/examples/ct_ntt_size
+              text_bytes=$(size -A "$binary" | awk '$1 == ".text" { print $2 }')
+              rodata_bytes=$(size -A "$binary" | awk '$1 == ".rodata" { print $2 }')
+              echo "| $mode | $text_bytes | $rodata_bytes | $(stat -c %s "$binary") |"
+            done
+          } | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Compile every benchmark
         run: cargo build --locked --features ${{ matrix.caches.features }},check --benches ${{ matrix.profile.args }}
 

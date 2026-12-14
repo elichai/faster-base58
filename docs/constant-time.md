@@ -69,3 +69,35 @@ Independent BigInt arithmetic-model checks during authoring: 1,515 32-byte
 and 2,027 64-byte encode/roundtrip cases (including binary power boundaries),
 plus 2,000 random full-width alphabet strings at each size checked against
 exact integer decoding and overflow. This is not execution of the Rust code.
+
+## Shared code and linked size
+
+Avoid generic CT parameters on the whole NTT engine, transform kernels, table
+objects, planner and recursion solely for policy selection. A policy selected
+by the API is public and may branch at phase boundaries, never on input data.
+Keep small add/borrow or alphabet kernels specialized when that preserves the
+fast path. Share the wrapped NTT orchestration and radix CRT/carry pipeline;
+choose the correction only after the common work. Coefficient callbacks are
+still generic to preserve inlining and arithmetic fusion, not multiplied by a
+CT type parameter. No-inline boundaries are intentional in benchmark builds;
+LTO may still clone code, so inspect the linked output rather than assuming
+source reuse implies machine-code reuse. Revisit the boundaries when CT NTT
+is exposed outside __internals.
+
+Measure both APIs together, not just either API in isolation. For the NTT
+multiplication fixture run:
+
+```sh
+for mode in fast fixed both; do
+  CT_SIZE_MODE="$mode" cargo build --locked --release --features __internals --example ct_ntt_size
+  size -A target/release/examples/ct_ntt_size
+  stat -c %s target/release/examples/ct_ntt_size
+done
+```
+
+Use the same Rust compiler, CPU flags, features and LTO setting for all modes.
+Compare the combined .text/.rodata against the larger single-mode fixture and
+compare the fast-mode build and paired timing benchmark against the prior
+implementation. The fixture does not measure whole Base58 or the feature-off
+public API. A small size delta is not a security proof. Public mode dispatch
+must be checked alongside secret-dependent branches and memory accesses.

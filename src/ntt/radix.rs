@@ -600,10 +600,13 @@ impl Arithmetic<'_, '_> {
     }
 
     fn ntt_finish(&mut self, width: usize, out: &mut [u32], add_len: usize) {
-        self.ntt_finish_policy::<false>(width, out, add_len);
+        self.ntt_finish_policy(width, out, add_len, false);
     }
 
-    fn ntt_finish_policy<const CT: bool>(&mut self, width: usize, out: &mut [u32], add_len: usize) {
+    // Fuse Garner reconstruction and the four carry chains once. Only the
+    // final correction depends on the public policy.
+    #[cfg_attr(feature = "__internals", inline(never))]
+    fn ntt_finish_policy(&mut self, width: usize, out: &mut [u32], add_len: usize, ct: bool) {
         let len = out.len();
         let (r1, rest) = self.residues[..3 * width].split_at_mut(width);
         let (r2, r3) = rest.split_at_mut(width);
@@ -620,7 +623,7 @@ impl Arithmetic<'_, '_> {
         const _: () =
             assert!(LOW_MAX / BASE as u64 + Q12_QUOT * (PRIMES[2].q as u64 - 1) <= CARRY_BOUND);
         let (r1, r2, r3) = (&r1[..len], &r2[..len], &r3[..len]);
-        carry_policy::<CT>(
+        carry_policy(
             out,
             |i| {
                 let v3 = r3[i] as u64;
@@ -630,6 +633,7 @@ impl Arithmetic<'_, '_> {
                 )
             },
             add_len,
+            ct,
         );
     }
 }
@@ -796,14 +800,15 @@ fn fold_cyclic(dst: &mut [i32], digits: &[u32], p: Prime) {
 /// `out` = the coefficients `lo + BASE * hi` from `coef(i)` plus the first `add_len`
 /// digits of `out`, in base `BASE`. The value must fit `out`.
 fn carry(out: &mut [u32], coef: impl Fn(usize) -> (u64, u64), add_len: usize) {
-    carry_policy::<false>(out, coef, add_len);
+    carry_policy(out, coef, add_len, false);
 }
 
 #[inline(always)]
-fn carry_policy<const CT: bool>(
+fn carry_policy(
     out: &mut [u32],
     coef: impl Fn(usize) -> (u64, u64),
     add_len: usize,
+    ct: bool,
 ) {
     const K: usize = 4;
     let step = |digit: &mut u32, i: usize, carry: u64| {
@@ -830,7 +835,7 @@ fn carry_policy<const CT: bool>(
     for (i, digit) in (K * s..).zip(&mut out[K * s..]) {
         carries[K - 1] = step(digit, i, carries[K - 1]);
     }
-    if CT {
+    if ct {
         correct_quarters(out, carries);
         return;
     }
@@ -915,6 +920,11 @@ impl RadixCarryBench {
     /// out.len() must equal a.len()+b.len(). This is a benchmark hook, not
     /// an audited constant-time API.
     pub fn run<const CT: bool>(&mut self, out: &mut [u32], a: &[u32], b: &[u32]) {
+        self.run_policy(out, a, b, CT);
+    }
+
+    #[inline(never)]
+    fn run_policy(&mut self, out: &mut [u32], a: &[u32], b: &[u32], ct: bool) {
         assert_eq!(out.len(), self.len);
         assert_eq!(a.len() + b.len(), self.len);
         let mut ar = Arithmetic {
@@ -924,7 +934,7 @@ impl RadixCarryBench {
             tmp: &mut self.tmp,
         };
         let width = ar.ntt_transform(a, b, false, self.len, None);
-        ar.ntt_finish_policy::<CT>(width, out, 0);
+        ar.ntt_finish_policy(width, out, 0, ct);
     }
 }
 
@@ -932,8 +942,14 @@ impl RadixCarryBench {
 /// Coefficients must satisfy the schoolbook/CRT carry contract and fit out.
 #[cfg(feature = "__internals")]
 pub fn radix_carry_bench<const CT: bool>(out: &mut [u32], coef: &[(u64, u64)]) {
+    radix_carry_bench_impl(out, coef, CT);
+}
+
+#[cfg(feature = "__internals")]
+#[inline(never)]
+fn radix_carry_bench_impl(out: &mut [u32], coef: &[(u64, u64)], ct: bool) {
     assert_eq!(out.len(), coef.len());
-    carry_policy::<CT>(out, |i| coef[i], 0);
+    carry_policy(out, |i| coef[i], 0, ct);
 }
 
 fn leaf(bytes: &[u8]) -> Vec<u32> {
@@ -1272,7 +1288,7 @@ mod tests {
                     assert_eq!(&guarded[1..1 + len], expected, "len {len}, add {add_len}");
                     assert_eq!((guarded[0], guarded[len + 1]), (0xa5a5_a5a5, 0xa5a5_a5a5));
                     guarded[1..1 + len].copy_from_slice(&digits);
-                    carry_policy::<true>(&mut guarded[1..1 + len], |i| (coefficients[i], 0), add_len);
+                    carry_policy(&mut guarded[1..1 + len], |i| (coefficients[i], 0), add_len, true);
                     assert_eq!(&guarded[1..1 + len], expected, "CT len {len}, add {add_len}");
                     assert_eq!((guarded[0], guarded[len + 1]), (0xa5a5_a5a5, 0xa5a5_a5a5));
                 }
@@ -1302,7 +1318,7 @@ mod tests {
         assert_eq!(&digits[..16], &[0; 16]);
         assert_eq!(digits[16], 1);
         let mut ct = [0; 17];
-        carry_policy::<true>(&mut ct, |i| (coefficients[i], 0), 0);
+        carry_policy(&mut ct, |i| (coefficients[i], 0), 0, true);
         assert_eq!(ct, digits);
     }
 
@@ -1318,7 +1334,7 @@ mod tests {
             let mut original = vec![0; n];
             let mut ct = vec![0; n];
             carry(&mut original, |i| coef[i], 0);
-            carry_policy::<true>(&mut ct, |i| coef[i], 0);
+            carry_policy(&mut ct, |i| coef[i], 0, true);
             assert_eq!(ct, original, "n={n}");
         }
     }
