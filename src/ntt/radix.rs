@@ -1007,7 +1007,7 @@ mod proofs {
         kani::assume(bytes > LEAF_BYTES && bytes <= MAX_BYTES);
         let (unit, levels) = crate::dc::split_unit_leaf(bytes, LEAF_BYTES);
         assert!(unit > LEAF_BYTES / 2 && unit <= LEAF_BYTES);
-        assert!(levels > 0 && levels <= MAX_LOG);
+        assert!(levels > 0 && levels <= MAX_LOG as usize);
         assert!(unit <= usize::MAX >> levels);
         let k = unit << (levels - 1);
         assert!(k > 0 && k <= MAX_BYTES);
@@ -1025,7 +1025,7 @@ mod proofs {
         let unit: usize = kani::any();
         let i: usize = kani::any();
         kani::assume(unit > LEAF_BYTES / 2 && unit <= LEAF_BYTES);
-        kani::assume(i < MAX_LOG);
+        kani::assume(i < MAX_LOG as usize);
         assert!(unit <= usize::MAX >> i);
         let k = unit << i;
         let bytes: usize = kani::any();
