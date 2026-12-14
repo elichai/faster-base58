@@ -12,6 +12,7 @@
 # list in the same commit.
 
 [all]
+faster_base58::mul::fold_wrapped_policy::<false>
 <faster_base58::ntt::Ntt as faster_base58::dc::Multiplier>::mul
 <faster_base58::ntt::Ntt as faster_base58::dc::Multiplier>::mul_power
 <faster_base58::ntt::Ntt as faster_base58::dc::Multiplier>::mul_power_in
@@ -194,18 +195,16 @@ faster_base58::mul_ifma::avx512::kernel_tf::<12>
 faster_base58::dc::dc::<faster_base58::dc::horner::HornerLeaf, faster_base58::ntt::Ntt>
 faster_base58::dc::decode_value::<faster_base58::dc::horner::HornerLeaf, faster_base58::ntt::Ntt>
 faster_base58::dc::mul_add_chunks
-faster_base58::mul::fold_wrapped
 # AVX2 Matrix encoder/decoder conversion, parser and panels.
 faster_base58::encode::matrix::x86::convert_avx2
 faster_base58::matrix::x86::avx2
 faster_base58::matrix::x86::convert_avx2
 faster_base58::matrix::x86::panel
 faster_base58::matrix::x86::parse
-faster_base58::matrix::x86::parse_avx2
+faster_base58::parse_x86::parse_avx2
 faster_base58::matrix::x86::sse41
 
 [aarch64]
-faster_base58::mul::fold_wrapped
 # NEON NTT kernels and the Matrix encoder's cold carry fallback. NEON is part of
 # the aarch64 baseline, so out-of-line copies keep their vector instructions.
 faster_base58::ntt::neon::fill_chunk_twiddles
@@ -231,6 +230,7 @@ faster_base58::encode::matrix::neon::carry_cold
 faster_base58::encode::matrix::neon::columns_64
 
 [aarch64 cache]
+<core::option::Option<core::option::Option<u64>>>::or_else::<<core::iter::adapters::chain::Chain<core::iter::adapters::map::Map<core::iter::adapters::filter::Filter<core::iter::sources::once::Once<&[u8]>, faster_base58::common::chunks::{closure#1}>, faster_base58::common::chunks::{closure#2}>, core::iter::adapters::map::Map<core::slice::iter::Iter<[u8; 10]>, faster_base58::common::chunks::{closure#3}>> as core::iter::traits::iterator::Iterator>::next::{closure#0}>
 faster_base58::dc::dc::<faster_base58::dc::matrix_leaf::MatrixLeaf, faster_base58::ntt::Ntt>
 faster_base58::dc::decode_value::<faster_base58::dc::matrix_leaf::MatrixLeaf, faster_base58::ntt::Ntt>
 faster_base58::matrix::convert

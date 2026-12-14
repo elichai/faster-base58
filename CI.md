@@ -687,3 +687,7 @@ The native release matrix runs `cargo bench --locked --features __internals
 --bench ct_ntt_tune`. The warm timing comparison includes an A/A control
 and has no pass/fail timing threshold. See [the timing guide](docs/constant-time.md)
 for the separate fixed-width API checks.
+
+The x86-64 release job runs `python3 scripts/check_ct.py` on automatic and
+scalar-ceiling linked consumers. The optional local `--memcheck` mode
+requires Valgrind and development headers. See the [review procedure](docs/constant-time.md#linked-checks-and-taint-boundary).

@@ -799,7 +799,6 @@ fn carry(out: &mut [u32], coef: impl Fn(usize) -> (u64, u64), add_len: usize) {
     carry_policy::<false>(out, coef, add_len);
 }
 
-#[inline(always)]
 fn carry_policy<const CT: bool>(
     out: &mut [u32],
     coef: impl Fn(usize) -> (u64, u64),
