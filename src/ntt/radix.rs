@@ -211,6 +211,7 @@ fn encode_value(
     if levels == 0 {
         return Some(Ok(leaf(x)));
     }
+    debug_assert!(unit > LEAF_BYTES / 2 && unit <= LEAF_BYTES);
     let log = points.ilog2().max(5);
     #[cfg(feature = "cache")]
     let shared = (log <= super::tables::cache::CACHE_MAX_LOG).then(|| Tables::cached(log));
@@ -299,6 +300,7 @@ fn encode_value(
     let mut digits = vec![0; root_cap];
     let (root, smaller) = powers.split_last().expect("levels is nonzero");
     let power = root.digits;
+    debug_assert!(x.len() > root.bytes && x.len() <= 2 * root.bytes);
     let (hi, lo) = x.split_at(x.len() - root.bytes);
     let (lo_buf, hi_buf) = digits.split_at_mut(half);
     let hi_len = convert(hi, smaller, leaf_cap, &mut arithmetic, hi_buf);
@@ -380,6 +382,7 @@ impl Arithmetic<'_, '_> {
 
     /// `a * b + out[..add_len]`, with the addend below `b`. The result is below `(a + 1) * b`
     /// and fits the same `a.len() + b.len()` digits as the product alone.
+    /// Both operands have at least two digits (production only squares radix powers).
     fn multiply_add(
         &mut self,
         a: &[u32],
@@ -388,23 +391,11 @@ impl Arithmetic<'_, '_> {
         add_len: usize,
         fb: Option<Spectrum<'_>>,
     ) -> usize {
-        if a.is_empty() || b.is_empty() {
-            return add_len;
-        }
-        if b == [1] && add_len == 0 {
-            out[..a.len()].copy_from_slice(a);
-            return a.len();
-        }
+        debug_assert!(a.len() >= 2 && b.len() >= 2);
+        debug_assert!(add_len <= b.len());
         let len = a.len() + b.len();
         let out = &mut out[..len];
-        if let &[a0] = a {
-            let a0 = a0 as u64;
-            carry(
-                out,
-                |i| (b.get(i).map_or(0, |&d| d as u64 * a0), 0),
-                add_len,
-            );
-        } else if a.len().min(b.len()) < THRESHOLD {
+        if a.len().min(b.len()) < THRESHOLD {
             schoolbook_add(a, b, out, add_len);
         } else {
             let square = core::ptr::eq(a, b);
@@ -414,8 +405,9 @@ impl Arithmetic<'_, '_> {
         out.iter().rposition(|&d| d != 0).map_or(0, |i| i + 1)
     }
 
-    /// In-place [`Self::multiply_add`] with `a` stored at `out[hi_offset..hi_offset + hi_len]`
-    /// and the addend stored in `out[..add_len]`.
+    /// `a * b + out[..add_len]`, with `a` at `out[hi_offset..hi_offset + hi_len]`.
+    /// The radix split gives `a < b` and an addend below `b`; both lengths are at most
+    /// `b.len()`. The radix power `b` has at least two significant digits.
     fn multiply_add_inplace(
         &mut self,
         out: &mut [u32],
@@ -425,14 +417,13 @@ impl Arithmetic<'_, '_> {
         add_len: usize,
         fb: Option<Spectrum<'_>>,
     ) -> usize {
+        debug_assert!(b.len() >= 2);
+        debug_assert!(hi_len <= b.len(), "high operand exceeds radix power length");
+        debug_assert!(add_len <= b.len());
         debug_assert!(add_len <= hi_offset);
         debug_assert!(hi_offset + hi_len <= out.len());
-        if hi_len == 0 || b.is_empty() {
+        if hi_len == 0 {
             return add_len;
-        }
-        if b == [1] && add_len == 0 {
-            out.copy_within(hi_offset..hi_offset + hi_len, 0);
-            return hi_len;
         }
         let len = hi_len + b.len();
         if hi_len == 1 {
@@ -452,28 +443,7 @@ impl Arithmetic<'_, '_> {
             schoolbook_add(&a[..hi_len], b, out, add_len);
             return out.iter().rposition(|&d| d != 0).map_or(0, |i| i + 1);
         }
-        if b.len() < THRESHOLD {
-            // `hi` and `out` can overlap when `out[..len]` extends past `hi_offset`, so
-            // stage `hi` into `self.residues` (`i32` holds every base-58^5 digit) while
-            // writing `out[..len]`. In `convert`, `hi < b` so `hi_len <= b.len() < THRESHOLD`
-            // takes the stack path above; this handles general callers cleanly without
-            // allocating.
-            let out = if hi_len <= self.residues.len() {
-                let a_buf = &mut self.residues[..hi_len];
-                for (dst, &src) in a_buf.iter_mut().zip(&out[hi_offset..hi_offset + hi_len]) {
-                    *dst = src as i32;
-                }
-                let out = &mut out[..len];
-                schoolbook_add_short_b(a_buf, b, out, add_len);
-                out
-            } else {
-                let a = out[hi_offset..hi_offset + hi_len].to_vec();
-                let out = &mut out[..len];
-                schoolbook_add(&a, b, out, add_len);
-                out
-            };
-            return out.iter().rposition(|&d| d != 0).map_or(0, |i| i + 1);
-        }
+        // hi_len <= b.len(), so both operands now meet THRESHOLD.
         // NTT path: all three primes load `hi` into `residues` before `carry` writes `out`.
         let width = self.ntt_transform(&out[hi_offset..hi_offset + hi_len], b, false, len, fb);
         let out = &mut out[..len];
@@ -664,42 +634,6 @@ fn schoolbook_add(a: &[u32], b: &[u32], out: &mut [u32], add_len: usize) {
             let sk = sk as u64;
             for (acc, &lj) in buf[dst_start..].iter_mut().zip(&long[j_start..j_end]) {
                 *acc += sk * lj as u64;
-            }
-        }
-        for (offset, &sum) in buf.iter().enumerate() {
-            let i = base + offset;
-            let add = if i < add_len { out[i] as u64 } else { 0 };
-            let value = sum + c + add;
-            out[i] = (value % BASE as u64) as u32;
-            c = value / BASE as u64;
-        }
-        base += count;
-    }
-    debug_assert_eq!(c, 0);
-}
-
-/// Same as [`schoolbook_add`] for `a` staged in `i32` and `b.len() < THRESHOLD`.
-fn schoolbook_add_short_b(a: &[i32], b: &[u32], out: &mut [u32], add_len: usize) {
-    debug_assert_eq!(out.len(), a.len() + b.len());
-    debug_assert!(b.len() < THRESHOLD);
-    let len = out.len();
-    let mut c = 0u64;
-    let mut tile = [0u64; SCHOOLBOOK_TILE];
-    let mut base = 0;
-    while base < len {
-        let count = (len - base).min(SCHOOLBOOK_TILE);
-        let buf = &mut tile[..count];
-        buf.fill(0);
-        let k_start = base.saturating_sub(a.len() - 1);
-        let k_end = (base + count).min(b.len());
-        for (k, &bk) in b[k_start..k_end].iter().enumerate() {
-            let k = k + k_start;
-            let j_start = base.saturating_sub(k);
-            let j_end = (base + count - k).min(a.len());
-            let dst_start = k + j_start - base;
-            let bk = bk as u64;
-            for (acc, &aj) in buf[dst_start..].iter_mut().zip(&a[j_start..j_end]) {
-                *acc += bk * aj as u64;
             }
         }
         for (offset, &sum) in buf.iter().enumerate() {
@@ -958,6 +892,7 @@ fn convert(
     let Some((p, smaller)) = powers.split_last() else {
         return leaf_into(x, out);
     };
+    debug_assert!(x.len() <= 2 * p.bytes);
     if x.len() <= p.bytes {
         return convert(x, smaller, leaf_cap, arithmetic, out);
     }
@@ -1266,7 +1201,7 @@ mod tests {
             // `a.len() < b.len()` shapes that exercise cyclic-prefix reuse, cyclic
             // spectra serving piece plans, piece-plan reuse, and uncached fallback.
             for (n, m) in [
-                1, 63, 64, 65, 95, 96, 97, 127, 128, 129, 160, 192, 200, 224, 225, 255, 256, 257,
+                2, 63, 64, 65, 95, 96, 97, 127, 128, 129, 160, 192, 200, 224, 225, 255, 256, 257,
                 320, 384, 400, 448, 449, 511,
             ]
             .map(|n| (n, n + 1))
@@ -1324,19 +1259,24 @@ mod tests {
                     let sum: Vec<u32> =
                         (&value(&a) * &value(&b) + value(&add)).to_digits_asc(&BASE);
                     assert_eq!(multiply_add(&mut arithmetic, &a, &b, &add, Some(fb)), sum);
-                    let one_sum: Vec<u32> = (value(&b) + value(&add)).to_digits_asc(&BASE);
-                    assert_eq!(
-                        multiply_add(&mut arithmetic, &[1], &b, &add, Some(fb)),
-                        one_sum
-                    );
-                    let max_digit = [BASE - 1];
-                    let single_sum: Vec<u32> =
-                        (&value(&max_digit) * &value(&b) + value(&add)).to_digits_asc(&BASE);
-                    assert_eq!(
-                        multiply_add(&mut arithmetic, &max_digit, &b, &add, Some(fb)),
-                        single_sum
-                    );
-                    assert_eq!(multiply_add(&mut arithmetic, &[], &b, &add, Some(fb)), add);
+                    // Only the in-place conversion can have zero or one high digit.
+                    for a in [&[][..], &[1], &[BASE - 1]] {
+                        let want: Vec<u32> =
+                            (&value(a) * &value(&b) + value(&add)).to_digits_asc(&BASE);
+                        let half = b.len();
+                        let mut buf = vec![u32::MAX; half + a.len()];
+                        buf[..add.len()].copy_from_slice(&add);
+                        buf[half..].copy_from_slice(a);
+                        let len = arithmetic.multiply_add_inplace(
+                            &mut buf,
+                            half,
+                            a.len(),
+                            &b,
+                            add.len(),
+                            Some(fb),
+                        );
+                        assert_eq!(&buf[..len], want);
+                    }
                 }
             }
         }
@@ -1355,11 +1295,8 @@ mod tests {
             tmp,
         };
         let value = |d: &[u32]| Natural::from_digits_asc(&BASE, d.iter().copied()).unwrap();
-        for b_len in [1, 16, 31, 32, 64, 65, 128, 257, 600] {
+        for b_len in [2, 16, 31, 32, 64, 65, 128, 257, 600] {
             for a_len in [0, 1, 2, 3, 15, 31, 32, 48] {
-                if a_len >= THRESHOLD && b_len >= THRESHOLD && a_len + b_len > 1 << 11 {
-                    continue;
-                }
                 for maximum in [false, true] {
                     let a: Vec<u32> = (0..a_len)
                         .map(|_| {
@@ -1379,18 +1316,19 @@ mod tests {
                             }
                         })
                         .collect();
-                    let add: Vec<u32> = if b.is_empty() || (b.len() == 1 && b[0] <= 1) {
-                        Vec::new()
-                    } else {
-                        (value(&b) - Natural::from(1u8)).to_digits_asc(&BASE)
-                    };
+                    let add: Vec<u32> = (value(&b) - Natural::from(1u8)).to_digits_asc(&BASE);
                     let want: Vec<u32> =
                         (&value(&a) * &value(&b) + value(&add)).to_digits_asc(&BASE);
-                    assert_eq!(
-                        multiply_add(&mut arithmetic, &a, &b, &add, None),
-                        want,
-                        "separate a={a_len} b={b_len} max={maximum}"
-                    );
+                    if a_len >= 2 {
+                        assert_eq!(
+                            multiply_add(&mut arithmetic, &a, &b, &add, None),
+                            want,
+                            "separate a={a_len} b={b_len} max={maximum}"
+                        );
+                    }
+                    if a_len > b_len {
+                        continue;
+                    }
                     for extra_half in [0, 7] {
                         let half = add.len().max(a_len) + extra_half;
                         let total = (half + a_len).max(a_len + b_len) + 4;
@@ -1411,15 +1349,41 @@ mod tests {
                             "inplace a={a_len} b={b_len} half={half} max={maximum}"
                         );
                     }
-                    if a_len > 0 {
-                        let half = a_len + 3;
-                        let mut buf = vec![0xa5a5_a5a5; half + a_len + 2];
-                        buf[half..half + a_len].copy_from_slice(&a);
-                        let len =
-                            arithmetic.multiply_add_inplace(&mut buf, half, a_len, &[1], 0, None);
-                        assert_eq!(&buf[..len], &a[..], "inplace unit b a={a_len}");
-                    }
                 }
+            }
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "high operand exceeds radix power length")]
+    fn inplace_rejects_short_b() {
+        let mut arithmetic = Arithmetic {
+            kernels: Kernels::portable(),
+            tw: &[],
+            residues: &mut [],
+            tmp: &mut [],
+        };
+        let mut out = [1; 2 * THRESHOLD];
+        let b = [1; THRESHOLD - 1];
+        arithmetic.multiply_add_inplace(&mut out, THRESHOLD, THRESHOLD, &b, 0, None);
+    }
+
+    #[test]
+    fn sparse_radix_split_branches() {
+        const N: usize = 1024;
+        // Forced radix route, with an all-zero high child, a one-digit high child,
+        // and a two-digit high child against the 256-byte power, respectively.
+        for index in [None, Some(N - 65), Some(N - 261)] {
+            let mut data = vec![0; N];
+            data[0] = 1;
+            data[N - 1] = 1;
+            if let Some(index) = index {
+                data[index] = 1;
+            }
+            let want = oracle(&data);
+            for kernels in [Kernels::best(), Kernels::portable()] {
+                check(&data, &want, kernels, true);
             }
         }
     }
