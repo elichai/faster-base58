@@ -2,7 +2,9 @@
 //! construction in the timed region. A/A measures benchmark noise.
 use std::{hint::black_box, time::Instant};
 
-use faster_base58::internals::{WrappedCarryBench, add_carry_bench};
+use faster_base58::internals::{
+    RadixCarryBench, WrappedCarryBench, add_carry_bench, radix_carry_bench,
+};
 
 fn median(x: &mut [f64]) -> f64 {
     x.sort_by(f64::total_cmp);
@@ -94,4 +96,48 @@ fn main() {
             );
         }
     }
+    const B: u64 = 58u64.pow(5);
+    for n in [64, 256, 1024, 4096, 16384, 65536] {
+        let mut coefficients: Vec<_> = (0..n)
+            .map(|_| (random() % (B * B), random() % (B * B)))
+            .collect();
+        coefficients[n - 4..].fill((0, 0));
+        let mut out = vec![0; n];
+        radix_carry_bench::<false>(&mut out, &coefficients);
+        let want = out.clone();
+        radix_carry_bench::<true>(&mut out, &coefficients);
+        assert_eq!(out, want);
+        compare(
+            |arm| {
+                let (out, coef) = (black_box(&mut out[..]), black_box(&coefficients[..]));
+                if arm == 1 {
+                    radix_carry_bench::<true>(out, coef);
+                } else {
+                    radix_carry_bench::<false>(out, coef);
+                }
+            },
+            "radix carry",
+            n,
+        );
+        let a: Vec<_> = (0..n / 2).map(|_| (random() % B) as u32).collect();
+        let b: Vec<_> = (0..n / 2).map(|_| (random() % B) as u32).collect();
+        let mut plan = RadixCarryBench::new(n, false);
+        plan.run::<false>(&mut out, &a, &b);
+        let want = out.clone();
+        plan.run::<true>(&mut out, &a, &b);
+        assert_eq!(out, want);
+        compare(
+            |arm| {
+                let (out, a, b) = (black_box(&mut out[..]), black_box(&a[..]), black_box(&b[..]));
+                if arm == 1 {
+                    plan.run::<true>(out, a, b);
+                } else {
+                    plan.run::<false>(out, a, b);
+                }
+            },
+            "radix NTT",
+            n,
+        );
+    }
+
 }
