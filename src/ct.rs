@@ -21,7 +21,6 @@
 
 pub use ctutils::{Choice, CtOption};
 
-use crate::common::{BASE, CHUNK};
 use crate::encode::matrix::fixed;
 
 /// Encode 32 big-endian bytes as exactly 44 numeric Base58 characters.
@@ -92,60 +91,105 @@ pub(crate) fn four_digits(c: u32) -> [u8; 4] {
     ]
 }
 
+/// Append a public-width group. For any u64 carry and limb,
+/// (2^64 - 1) * scale + carry fits u128. Record every dropped high word.
 #[inline(always)]
-fn ascii_to_digit(c: u8) -> (u8, Choice) {
-    let mut digit = 0;
-    let mut valid = Choice::FALSE;
-    for (start, len, base) in [
-        (b'1', 9, 0),
-        (b'A', 8, 9),
-        (b'J', 5, 17),
-        (b'P', 11, 22),
-        (b'a', 11, 33),
-        (b'm', 14, 44),
-    ] {
-        let offset = c.wrapping_sub(start);
-        let hit = Choice::from_u8_lt(offset, len);
-        digit |= offset.wrapping_add(base) & hit.to_u8_mask();
-        valid |= hit;
+fn append(limbs: &mut [u64], scale: u64, mut carry: u64) -> u64 {
+    for limb in limbs {
+        let v = u128::from(*limb)
+            .wrapping_mul(u128::from(scale))
+            .wrapping_add(u128::from(carry));
+        *limb = v as u64;
+        carry = (v >> 64) as u64;
     }
-    (digit, valid)
+    carry
+}
+
+/// Eight independent byte lanes. A set high bit prevents cross-lane
+/// borrow for thresholds in 0..128. Non-ASCII bytes are always invalid.
+#[inline(always)]
+fn packed(bytes: &[u8; 8]) -> (u64, u64) {
+    const ONES: u64 = 0x0101_0101_0101_0101;
+    const HIGH: u64 = ONES * 128;
+    let raw = u64::from_le_bytes(*bytes);
+    let ge = |n: u8| (raw | HIGH).wrapping_sub(ONES * n as u64) & HIGH;
+    let span = |a, b| ge(a) ^ ge(b);
+    let valid = span(b'1', b':')
+        | span(b'A', b'I')
+        | span(b'J', b'O')
+        | span(b'P', b'[')
+        | span(b'a', b'l')
+        | span(b'm', b'{');
+    let bad = (raw | !valid) & HIGH;
+    // Force the high bits before subtracting offsets (at most 65).
+    let offset = ONES * 49
+        + (ge(b'A') >> 7) * 7
+        + (ge(b'J') >> 7)
+        + (ge(b'P') >> 7)
+        + (ge(b'a') >> 7) * 6
+        + (ge(b'm') >> 7);
+    let digits = (raw | HIGH).wrapping_sub(offset) & !HIGH;
+    // Even invalid lanes are at most 127. A pair fits u16 and a
+    // quartet fits u32, so the packed multiply-adds cannot overlap.
+    const PAIR: u64 = 0x00ff_00ff_00ff_00ff;
+    const QUAD: u64 = 0x0000_ffff_0000_ffff;
+    let pairs = (digits & PAIR) * 58 + ((digits >> 8) & PAIR);
+    let quads = (pairs & QUAD) * 3364 + ((pairs >> 16) & QUAD);
+    ((quads as u32 as u64) * 58u64.pow(4) + (quads >> 32), bad)
 }
 
 #[inline(always)]
-fn parse(input: &[u8], valid: &mut Choice) -> u64 {
-    let mut value = 0u64;
-    for &c in input {
-        let (digit, ok) = ascii_to_digit(c);
-        *valid &= ok;
-        value = value.wrapping_mul(58).wrapping_add(u64::from(digit));
+fn scalar(input: &[u8], limbs: &mut [u64]) -> Choice {
+    let (head, tail) = input.as_rchunks::<8>();
+    let mut bad = 0;
+    if !head.is_empty() {
+        let mut padded = [b'1'; 8];
+        padded[8 - head.len()..].copy_from_slice(head);
+        (limbs[0], bad) = packed(&padded);
     }
-    value
+    for chunk in tail {
+        let (value, invalid) = packed(chunk);
+        bad |= invalid | append(limbs, 58u64.pow(8), value);
+    }
+    !Choice::from_u64_nz(bad)
 }
 
-/// Fixed-limb Horner evaluation in base 58^10. The head length and number
-/// of limbs are public. Invalid characters map to zero, so every chunk is
-/// < BASE and every multiply-add fits in u128. The OR of the discarded
-/// high words is nonzero iff some prefix exceeds the output capacity.
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+#[inline(always)]
+fn grouped(input: &[u8], limbs: &mut [u64]) -> Choice {
+    // The parser writes at most 24 groups for our public bound.
+    // Invalid lanes never index memory.
+    if !crate::cpu::avx2() || input.len() > 88 {
+        return scalar(input, limbs);
+    }
+    let mut groups = [0u32; 24];
+    // SAFETY: AVX2 was detected above.
+    let ok = unsafe { crate::parse_x86::parse_avx2(input, &mut groups) };
+    let valid = Choice::from_u8_lsb(ok as u8);
+    let mut overflow = 0;
+    // Combine two groups per Horner step. Even arbitrary u32 parser
+    // outputs fit because (58^4 + 1) * (2^32 - 1) < 2^64.
+    const B: u64 = 58u64.pow(4);
+    for &[lo, hi] in groups.as_chunks::<2>().0[..input.len().div_ceil(8)]
+        .iter()
+        .rev()
+    {
+        let chunk = u64::from(hi).wrapping_mul(B).wrapping_add(u64::from(lo));
+        overflow |= append(limbs, B * B, chunk);
+    }
+    valid & !Choice::from_u64_nz(overflow)
+}
+
+/// All prefixes are nonnegative. Once a prefix overflows, appending
+/// digits cannot bring the true result back into range.
 #[inline(always)]
 pub(crate) fn decode<const N: usize, const W: usize>(input: &[u8]) -> ([u8; N], Choice) {
     const { assert!(N == 8 * W && W > 0) };
-    let (head, tail) = input.as_rchunks::<CHUNK>();
-    let mut valid = Choice::TRUE;
     let mut limbs = [0u64; W];
-    limbs[0] = parse(head, &mut valid);
-    let mut overflow = 0u64;
-    for chunk in tail {
-        let mut carry = parse(chunk, &mut valid);
-        for limb in &mut limbs {
-            let v = u128::from(*limb)
-                .wrapping_mul(u128::from(BASE))
-                .wrapping_add(u128::from(carry));
-            *limb = v as u64;
-            carry = (v >> 64) as u64;
-        }
-        overflow |= carry;
-    }
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    let valid = grouped(input, &mut limbs);
+    #[cfg(not(all(target_arch = "x86_64", target_feature = "sse2")))]
+    let valid = scalar(input, &mut limbs);
     let mut bytes = [0; N];
     for (out, limb) in bytes
         .as_chunks_mut::<8>()
@@ -155,7 +199,7 @@ pub(crate) fn decode<const N: usize, const W: usize>(input: &[u8]) -> ([u8; N], 
     {
         *out = limb.to_be_bytes();
     }
-    (bytes, valid & !Choice::from_u64_nz(overflow))
+    (bytes, valid)
 }
 
 #[inline(always)]
@@ -281,13 +325,35 @@ mod tests {
         for (i, &c) in ALPHABET.iter().enumerate() {
             assert_eq!(digit_to_ascii(i as u8), c);
         }
-        for c in 0..=u8::MAX {
-            let (d, valid) = ascii_to_digit(c);
-            assert_eq!(bool::from(valid), DIGITS[c as usize] != 0xFF);
-            if bool::from(valid) {
-                assert_eq!(d, DIGITS[c as usize]);
-            } else {
-                assert_eq!(d, 0);
+        for pos in 0..8 {
+            for c in 0..=u8::MAX {
+                let mut block = [b'1'; 8];
+                block[pos] = c;
+                let (value, bad) = packed(&block);
+                let digit = DIGITS[c as usize];
+                assert_eq!(bad == 0, digit != 0xff);
+                if digit != 0xff {
+                    assert_eq!(value, u64::from(digit) * 58u64.pow(7 - pos as u32));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn packed_matches_dispatch_with_partial_blocks() {
+        let mut text = [b'1'; 88];
+        for len in 0..=88 {
+            for i in 0..58 {
+                for (j, c) in text[..len].iter_mut().enumerate() {
+                    *c = ALPHABET[(i + 17 * j) % 58];
+                }
+                let mut limbs = [0; 8];
+                let valid = scalar(&text[..len], &mut limbs);
+                let (bytes, ok) = decode::<64, 8>(&text[..len]);
+                assert_eq!(bool::from(valid), bool::from(ok));
+                for (d, chunk) in limbs.iter().zip(bytes.as_chunks::<8>().0.iter().rev()) {
+                    assert_eq!(&d.to_be_bytes(), chunk);
+                }
             }
         }
     }

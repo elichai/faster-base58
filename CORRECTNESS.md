@@ -393,3 +393,8 @@ have differential tests against `bs58` for random bytes and alphabet text,
 all-zero and maximal blocks, partial widths and invalid positions. Run
 `cargo test --locked --features constant-time,__internals --test constant_time`.
 The scalar proofs do not cover the full conversion trees.
+
+The fixed-width decoder tests all 256 values in each packed lane and
+compare portable and dispatched accumulation across partial blocks.
+The [linked review and taint driver](docs/constant-time.md#linked-checks-and-taint-boundary)
+supplement arithmetic checks and do not establish constant-time behavior.

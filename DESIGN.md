@@ -384,3 +384,15 @@ Each transform is cyclic with a power-of-two point count. A call owns its
 working buffers and prepares the non-root scale once per level, including
 for its square. Twiddle ownership follows the ordinary NTT cache policy.
 The ordinary trim, threshold and Karatsuba paths are outside this experiment.
+
+### Fixed-width numeric decoding
+
+The [experimental CT path](docs/constant-time.md) evaluates groups in
+base 58^8. On AVX2 it pairs two adjacent matrix parser groups. A register
+shuffle classifies bytes without a secret memory index. The portable
+version sets each byte's high bit before subtracting ASCII thresholds,
+preventing cross-byte borrow. A separate invalid bit rejects high bytes.
+Even arbitrary input leaves at most 127 per lane. Two digits fit 16 bits,
+four fit 32 bits and eight fit 64 bits. The Horner accumulator discards
+high words only after recording their OR. The bounds also hold for
+invalid text, whose numeric result must never be consumed.

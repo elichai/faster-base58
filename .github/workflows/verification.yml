@@ -112,6 +112,9 @@ jobs:
               echo "| $mode | $text_bytes | $rodata_bytes | $(stat -c %s "$binary") |"
             done
           } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Linked fixed-width CT instruction review
+        if: runner.arch == 'X64' && matrix.caches.name == 'off' && matrix.profile.name == 'release'
+        run: python3 scripts/check_ct.py
       - name: Compile every benchmark
         run: cargo build --locked --features ${{ matrix.caches.features }},check --benches ${{ matrix.profile.args }}
 

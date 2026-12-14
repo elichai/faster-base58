@@ -697,3 +697,7 @@ The native CT job exercises the padded numeric trees with both
 `constant-time` and `__internals`. The Kani job enables `constant-time`
 for the column and radix digit lemmas. The binary carry lemmas run under
 the existing `ntt::proofs::` filter.
+
+The x86-64 release job runs `python3 scripts/check_ct.py` on automatic and
+scalar-ceiling linked consumers. The optional local `--memcheck` mode
+requires Valgrind and development headers. See the [review procedure](docs/constant-time.md#linked-checks-and-taint-boundary).

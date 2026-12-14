@@ -108,9 +108,10 @@ pub fn decode_ct_ntt(input: &[u8]) -> Option<(Vec<u8>, Choice)> {
     let mut valid = Choice::TRUE;
     for (chars, dst) in input.rchunks(CHARS).zip(limbs.as_chunks_mut::<LIMBS>().0) {
         let (bytes, ok) = ct::decode::<32, LIMBS>(chars);
+        let mask = ok.to_u64_mask(); // Keep rejected blocks below the public radix power.
         valid &= ok;
         for (d, chunk) in dst.iter_mut().zip(bytes.as_rchunks::<8>().1.iter().rev()) {
-            *d = u64::from_be_bytes(*chunk);
+            *d = u64::from_be_bytes(*chunk) & mask;
         }
     }
     if n > LIMBS {
