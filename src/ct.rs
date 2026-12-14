@@ -58,7 +58,8 @@ pub fn decode_64(input: &[u8; 88]) -> CtOption<[u8; 64]> {
 #[inline(always)]
 fn digit_to_ascii(d: u8) -> u8 {
     let ge = |n| Choice::from_u8_le(n, d).to_u8();
-    b'1'.wrapping_add(d)
+    b'1'
+        .wrapping_add(d)
         .wrapping_add(7 * ge(9))
         .wrapping_add(ge(17))
         .wrapping_add(ge(22))
@@ -192,14 +193,20 @@ impl<const L: usize> Canonical<L> {
 #[must_use]
 pub fn encode_32_canonical(input: &[u8; 32]) -> Canonical<44> {
     let padded = encode_32(input);
-    Canonical { len: canonical_len(input, &padded), padded }
+    Canonical {
+        len: canonical_len(input, &padded),
+        padded,
+    }
 }
 
 /// Compute canonical Bitcoin Base58 in fixed-size, right-aligned storage.
 #[must_use]
 pub fn encode_64_canonical(input: &[u8; 64]) -> Canonical<88> {
     let padded = encode_64(input);
-    Canonical { len: canonical_len(input, &padded), padded }
+    Canonical {
+        len: canonical_len(input, &padded),
+        padded,
+    }
 }
 
 /// Validate a 44-character numeric encoding and its claimed canonical length.
@@ -207,14 +214,20 @@ pub fn encode_64_canonical(input: &[u8; 64]) -> Canonical<88> {
 #[must_use]
 pub fn decode_32_padded(input: &[u8; 44], len: u8) -> CtOption<[u8; 32]> {
     let (bytes, valid) = decode::<32, 4>(input);
-    CtOption::new(bytes, valid & Choice::from_u8_eq(len, canonical_len(&bytes, input)))
+    CtOption::new(
+        bytes,
+        valid & Choice::from_u8_eq(len, canonical_len(&bytes, input)),
+    )
 }
 
 /// Validate an 88-character numeric encoding and its claimed canonical length.
 #[must_use]
 pub fn decode_64_padded(input: &[u8; 88], len: u8) -> CtOption<[u8; 64]> {
     let (bytes, valid) = decode::<64, 8>(input);
-    CtOption::new(bytes, valid & Choice::from_u8_eq(len, canonical_len(&bytes, input)))
+    CtOption::new(
+        bytes,
+        valid & Choice::from_u8_eq(len, canonical_len(&bytes, input)),
+    )
 }
 
 /// Decode ordinary canonical Bitcoin Base58 into 32 bytes.

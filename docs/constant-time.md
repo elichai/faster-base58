@@ -45,7 +45,27 @@ against leading zero bytes plus significant Base58 digits.
 - Follow-ups: fixed inverse matrix decoder using existing register SIMD
   parsers/panel kernels (mask invalid groups before multiplying), independent
   generate/propagate correction optimization, forced-backend tests, Kani
-  carry lemmas, and dedicated benchmark/timing infrastructure.
+  carry lemmas, and dedicated benchmarks and stronger statistical timing infrastructure.
 
 The checked-in lockfile entries use registry checksums from the upstream
 RustCrypto elliptic-curves lockfile; Cargo must confirm the resolution.
+
+## Reproducible smoke timing and assembly entry points
+
+```sh
+cargo run --locked --release --no-default-features --features constant-time --example ct_audit -- 1000000
+llvm-objdump -d --demangle target/release/examples/ct_audit
+```
+
+The example randomizes measurement order, excludes generation and dispatch
+warmup from timing, reports Welch's t-statistic for each pair, and includes
+the ordinary canonical encoder as a positive control. Named non-inlined
+`audit_encode_32`, `audit_encode_64`, `audit_decode_32`, `audit_decode_64`
+entry points aid linked-binary inspection. The harness is deliberately a
+smoke test: use dudect, multiple physical targets and the targeted segment
+fallback corpus before making claims. No CI timing threshold is asserted.
+
+Independent BigInt arithmetic-model checks during authoring: 1,515 32-byte
+and 2,027 64-byte encode/roundtrip cases (including binary power boundaries),
+plus 2,000 random full-width alphabet strings at each size checked against
+exact integer decoding and overflow. This is not execution of the Rust code.
