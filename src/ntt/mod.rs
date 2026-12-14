@@ -604,7 +604,7 @@ impl Multiplier for Ntt {
     fn wrapped_scratch_len(&self, l: usize, _n: usize) -> usize {
         // Folded operands, then four arrays of `2 L` `i32`s after at most 7 limbs that
         // align them ([`as_i32`]).
-        2 * l + 4 * l + 7
+        wrapped_storage(l)
     }
 
     fn mul_wrapped(&mut self, out: &mut [u64], a: &[u64], b: &[u64], s: &mut [u64]) {
@@ -704,6 +704,23 @@ fn wrapped_policy<const CT: bool>(
     crt::carry_wrapped::<CT>(out, [r1, r2, r3]);
 }
 
+fn wrapped_storage(l: usize) -> usize {
+    6 * l + 7
+}
+
+#[cfg(all(test, feature = "__internals"))]
+#[test]
+fn wrapped_bench_reserves_alignment_slack() {
+    for n in [4, 8, 32, 256] {
+        let mut plan = WrappedCarryBench::new(n, true);
+        assert!(plan.scratch.len() >= 6 * n + 7);
+        let mut out = vec![0; n];
+        plan.run::<true>(&mut out, &[1], &[1]);
+        assert_eq!(out[0], 1);
+        assert!(out[1..].iter().all(|&x| x == 0));
+    }
+}
+
 /// Benchmark plan for wrapped multiplication with public dimensions. Tables and
 /// scratch are allocated once, outside the timed calls. Not a public CT guarantee.
 #[cfg(feature = "__internals")]
@@ -727,7 +744,7 @@ impl WrappedCarryBench {
             } else {
                 Kernels::best()
             },
-            scratch: vec![0; 6 * len],
+            scratch: vec![0; wrapped_storage(len)],
             len,
         }
     }
