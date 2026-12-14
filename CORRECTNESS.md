@@ -383,3 +383,8 @@ checks the column and boundary bounds, without modelling code generation.
 The scalar Kani suite in `ntt::proofs` checks the full-width two-limb add
 and subtract tail against u128, and a two-block end-around fold. Neither
 lemma models SIMD or establishes timing behavior.
+
+The fixed-width decoder tests all 256 values in each packed lane and
+compare portable and dispatched accumulation across partial blocks.
+The [linked review and taint driver](docs/constant-time.md#linked-checks-and-taint-boundary)
+supplement arithmetic checks and do not establish constant-time behavior.

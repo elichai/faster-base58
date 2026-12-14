@@ -81,6 +81,10 @@ features = ["check", "constant-time"]
 rustdoc-args = ["--cfg", "docsrs"]
 
 [[test]]
+name = "constant_time"
+required-features = ["constant-time"]
+
+[[test]]
 name = "properties"
 required-features = ["__internals"]
 

@@ -17,8 +17,11 @@ segment: its incoming carry is less than B^2, after one division it is less than
 B, and after the next correction it is at most one. The final result equals
 ordinary serial normalization. For 64 bytes the four segment boundaries are
 0, 5, 11, 16, 22. There is no input-dependent fallback. The decoder uses fixed
-u64 limbs, 10-digit chunks, and aggregate overflow and character validity.
-Invalid digits are mapped to zero. A prefix that overflows can never become
+u64 limbs and eight-digit chunks. The portable parser compares eight
+lanes in a word. AVX2 uses the same register shuffles as the ordinary
+matrix parser. A partial group is padded on the left with ASCII ones.
+Invalid lanes have bounded but unspecified values. The validity flag
+rejects the whole result. A prefix that overflows can never become
 in-range by appending nonnegative digits, even if the truncated accumulator
 subsequently wraps. The padding-aware decoder checks the canonical length
 against leading zero bytes plus significant Base58 digits.
@@ -42,8 +45,7 @@ against leading zero bytes plus significant Base58 digits.
   control. A null statistical result does not establish constant time.
 - ARM DIT / Intel DOIT and the wider microarchitectural threat model must be
   considered. Wasm JITs and 32-bit compiler runtime helpers are not audited.
-- Follow-ups: fixed inverse matrix decoder using existing register SIMD
-  parsers/panel kernels (mask invalid groups before multiplying), independent
+- Follow-ups: fixed inverse matrix accumulation with bounded invalid groups, independent
   generate/propagate correction optimization, forced-backend tests, Kani
   carry lemmas, and dedicated benchmarks and stronger statistical timing infrastructure.
 
@@ -75,3 +77,38 @@ destination twice per block. After an overflow the wrapped sum is at most
 2^(64L) − 2, so adding the overflow bit cannot overflow again. The final
 CRT carry uses the same rule. Neither the ordinary dispatcher nor the
 general Base58 API inherits a timing guarantee from these experiments.
+
+
+## Linked checks and taint boundary
+
+Run `python3 scripts/check_ct.py --memcheck` on x86-64 Linux with GNU
+objdump, a C compiler, Valgrind and its headers. Without the flag the
+script only builds and inspects code. It uses the pinned rustc, a locked
+no-default-feature CT build, generic release, opt-level 3, fat LTO and
+16 consumer codegen units. The second build uses the existing fuzz ISA
+ceiling to exclude AVX2 and VBMI. Inspect both .asm files in
+`target/ct-review` after compiler changes.
+
+The consumer directly repeats ordinary Rust calls to the numeric APIs
+and padded wrappers. Its count and addresses are public. Review conditional
+edges, memory operands and helpers back to their sources. Public lengths,
+CPU tests, table row numbers and repeat counters are allowed. An instruction
+inventory cannot tell whether a register holds a secret or find every
+indirect callee. New divide, square root, gather or bit extraction/deposit
+instructions require review even if their operands turn out to be public.
+Register shuffles are distinct from indexed memory loads.
+
+The C driver marks payloads undefined, including the claimed canonical
+length derived from them. It never observes decoded bytes, prefix count or
+validity. Only the test fixture is marked defined after the calls. Memcheck
+can flag executed conditional jumps or addresses derived from these bytes.
+It cannot establish instruction latency or cover unexecuted paths. The
+separate timing example exercises valid, overflow and invalid-position
+classes. Inspect the positive control and repeat on quiet hardware.
+
+Portable validity and overflow use a single OR reduction before conversion
+to Choice. AVX2 converts its aggregate test once and combines it with
+overflow. Prefix equality is cumulative, since a mismatch must disable
+every subsequent contribution. Revealing a canonical suffix or returning
+an ordinary first-error index is a separate declassification decision.
+Sharing a parser does not give the ordinary API a timing guarantee.
