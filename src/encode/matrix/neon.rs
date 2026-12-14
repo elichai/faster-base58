@@ -36,7 +36,6 @@ pub(crate) fn encode_fixed_64(x: &[u8; 64], output: &mut [u8]) -> Result<usize, 
     })
 }
 
-
 #[cfg(feature = "constant-time")]
 pub(super) fn encode_ct_32(x: &[u8; 32]) -> [u8; 44] {
     let t = cols(x, &fixed::TABLE_32);

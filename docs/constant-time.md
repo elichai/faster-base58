@@ -47,9 +47,6 @@ against leading zero bytes plus significant Base58 digits.
   generate/propagate correction optimization, forced-backend tests, Kani
   carry lemmas, and dedicated benchmarks and stronger statistical timing infrastructure.
 
-The checked-in lockfile entries use registry checksums from the upstream
-RustCrypto elliptic-curves lockfile; Cargo must confirm the resolution.
-
 ## Reproducible smoke timing and assembly entry points
 
 ```sh
@@ -101,3 +98,19 @@ compare the fast-mode build and paired timing benchmark against the prior
 implementation. The fixture does not measure whole Base58 or the feature-off
 public API. A small size delta is not a security proof. Public mode dispatch
 must be checked alongside secret-dependent branches and memory accesses.
+
+## Internal multiplication experiments
+
+The wrapped multiplier treats operand lengths, transform shape, backend,
+preparation state and policy as public. Its fixed-work fold scans the whole
+destination twice per block. After an overflow the wrapped sum is at most
+2^(64L) − 2, so adding the overflow bit cannot overflow again. The final
+CRT carry uses the same rule. Neither the ordinary dispatcher nor the
+general Base58 API inherits a timing guarantee from these experiments.
+
+Radix correction sends each quarter's independent carry plus its correction
+carry into the next quarter. Two divisions suffice to reduce any admissible
+incoming carry below B = 58^5. Each remaining digit needs one conditional
+subtraction because both operands are below B. The Kani harness
+`ct_radix_digit` checks this last step. The caller must guarantee the full
+sum fits, including the low addend.

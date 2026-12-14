@@ -804,12 +804,7 @@ fn carry(out: &mut [u32], coef: impl Fn(usize) -> (u64, u64), add_len: usize) {
 }
 
 #[inline(always)]
-fn carry_policy(
-    out: &mut [u32],
-    coef: impl Fn(usize) -> (u64, u64),
-    add_len: usize,
-    ct: bool,
-) {
+fn carry_policy(out: &mut [u32], coef: impl Fn(usize) -> (u64, u64), add_len: usize, ct: bool) {
     const K: usize = 4;
     let step = |digit: &mut u32, i: usize, carry: u64| {
         let add = if i < add_len { *digit as u64 } else { 0 };
@@ -859,9 +854,9 @@ fn carry_policy(
 /// a corrected residue and one extra outgoing carry q. Forward c+q to the
 /// next quarter. Unlike three overlapping suffix scans, each digit belongs
 /// to exactly one correction pass. Quarter 0 has no incoming carry.
-/// The ntt_finish bound and schoolbook bounds guarantee digit+carry fits u64.
+/// The `ntt_finish` bound and schoolbook bounds guarantee digit+carry fits u64.
 /// After two divisions of any u64-sized incoming carry (plus digits < BASE),
-/// the carry is at most ceil(u64::MAX/BASE^2) < BASE; subsequent steps need
+/// the carry is at most `ceil(u64::MAX/BASE^2)` < BASE; subsequent steps need
 /// only a comparison and subtraction. Empty/short quarters remain valid.
 #[inline(always)]
 fn correct_quarters(out: &mut [u32], carries: [u64; 4]) {
@@ -879,14 +874,33 @@ fn correct_quarters(out: &mut [u32], carries: [u64; 4]) {
             incoming = v / B;
         }
         for digit in tail {
-            let v = u64::from(*digit).wrapping_add(incoming);
-            // Comparisons are candidates for setcc/cset, not a guarantee.
-            incoming = u64::from(v >= B);
-            *digit = v.wrapping_sub(incoming.wrapping_mul(B)) as u32;
+            (*digit, incoming) = correct_digit(*digit, incoming);
         }
         incoming = base_carry.wrapping_add(incoming);
     }
     // The whole value fits out by the caller contract, hence incoming = 0.
+}
+
+/// Both operands are normalized, so their sum is strictly below 2*BASE.
+#[inline(always)]
+fn correct_digit(digit: u32, incoming: u64) -> (u32, u64) {
+    let v = u64::from(digit).wrapping_add(incoming);
+    let carry = u64::from(v >= BASE as u64);
+    (
+        v.wrapping_sub(carry.wrapping_mul(BASE as u64)) as u32,
+        carry,
+    )
+}
+
+#[cfg(kani)]
+#[kani::proof]
+fn ct_radix_digit() {
+    let digit: u32 = kani::any();
+    let incoming: u64 = kani::any();
+    kani::assume(digit < BASE && incoming < BASE as u64);
+    let (out, carry) = correct_digit(digit, incoming);
+    assert!(out < BASE && carry <= 1);
+    assert_eq!(out as u64 + carry * BASE as u64, digit as u64 + incoming);
 }
 
 /// Warm comparison plan for radix NTT multiplication, with identical transform
@@ -909,7 +923,11 @@ impl RadixCarryBench {
         let plan = Plan::for_points(len);
         Self {
             tables: Tables::new(len.next_power_of_two().ilog2().max(5)),
-            kernels: if portable { Kernels::portable() } else { Kernels::best() },
+            kernels: if portable {
+                Kernels::portable()
+            } else {
+                Kernels::best()
+            },
             residues: vec![0; 3 * plan.width()],
             tmp: vec![0; plan.max_piece()],
             len,
@@ -917,7 +935,7 @@ impl RadixCarryBench {
     }
 
     /// Multiply untrimmed base-58^5 operands. All digits must be below BASE;
-    /// out.len() must equal a.len()+b.len(). This is a benchmark hook, not
+    /// `out.len()` must equal `a.len()+b.len()`. This is a benchmark hook, not
     /// an audited constant-time API.
     pub fn run<const CT: bool>(&mut self, out: &mut [u32], a: &[u32], b: &[u32]) {
         self.run_policy(out, a, b, CT);
@@ -1288,8 +1306,17 @@ mod tests {
                     assert_eq!(&guarded[1..1 + len], expected, "len {len}, add {add_len}");
                     assert_eq!((guarded[0], guarded[len + 1]), (0xa5a5_a5a5, 0xa5a5_a5a5));
                     guarded[1..1 + len].copy_from_slice(&digits);
-                    carry_policy(&mut guarded[1..1 + len], |i| (coefficients[i], 0), add_len, true);
-                    assert_eq!(&guarded[1..1 + len], expected, "CT len {len}, add {add_len}");
+                    carry_policy(
+                        &mut guarded[1..1 + len],
+                        |i| (coefficients[i], 0),
+                        add_len,
+                        true,
+                    );
+                    assert_eq!(
+                        &guarded[1..1 + len],
+                        expected,
+                        "CT len {len}, add {add_len}"
+                    );
                     assert_eq!((guarded[0], guarded[len + 1]), (0xa5a5_a5a5, 0xa5a5_a5a5));
                 }
             }

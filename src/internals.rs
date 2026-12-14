@@ -33,6 +33,7 @@ pub use crate::encode::matrix::internals::{
 pub use crate::encode::{Leaves, encode_batched, encode_tuned};
 pub use crate::matrix::internals::{decode_matrix, decode_matrix_portable};
 pub use crate::mul::{fold_wrapped, ifma_threshold, mul_with, scratch_len};
+#[cfg(feature = "__internals")]
 pub use crate::ntt::{RadixCarryBench, WrappedCarryBench, radix_carry_bench};
 
 /// Measurement hook for variable-time vs fixed-work binary addition.

@@ -205,7 +205,6 @@ pub(super) fn encode_64_vbmi(x: &[u8; 64], output: &mut [u8]) -> Result<usize, B
     Ok(n)
 }
 
-
 // The numeric kernels and register-only alphabet maps are shared with the
 // canonical encoder. Only the carry policy and output stores differ.
 #[cfg(feature = "constant-time")]
@@ -241,7 +240,10 @@ fn encode_ct_64_vbmi(x: &[u8; 64]) -> [u8; 88] {
     let c = lanes(&fixed::carry_ct::<24, 22, 4>(&t));
     let d = [group(c[0], c[1]), group(c[2], c[3]), group(c[4], c[5])];
     let mut out = [0; 88];
-    store(out.first_chunk_mut().unwrap(), shift_vbmi(alphabet_vbmi(d[0]), 8));
+    store(
+        out.first_chunk_mut().unwrap(),
+        shift_vbmi(alphabet_vbmi(d[0]), 8),
+    );
     store(out[24..].first_chunk_mut().unwrap(), alphabet_vbmi(d[1]));
     store(out[56..].first_chunk_mut().unwrap(), alphabet_vbmi(d[2]));
     out
@@ -427,6 +429,29 @@ mod tests {
             eprintln!("no AVX-512 VBMI on this CPU: VBMI kernels not run");
         }
         yes
+    }
+
+    #[cfg(feature = "constant-time")]
+    #[test]
+    fn ct_backends_match_padded_reference() {
+        let mut rng = Xoshiro256PlusPlus::seed_from_u64(58);
+        let mut inputs = fixed::split_fallbacks(&mut rng, 4, 16);
+        inputs.extend([[0; 64], [255; 64]]);
+        inputs.extend((0..256).map(|_| core::array::from_fn(|_| rng.next_u32() as u8)));
+        for x in inputs {
+            let text = bs58::encode(x).into_vec();
+            let mut expected = [b'1'; 88];
+            expected[88 - text.len()..].copy_from_slice(&text);
+            assert_eq!(fixed::ct_64_portable(&x), expected);
+            if crate::cpu::avx2() {
+                // SAFETY: AVX2 detected above.
+                assert_eq!(unsafe { encode_ct_64_avx2(&x) }, expected);
+            }
+            if has_vbmi() {
+                // SAFETY: the same feature check guards production dispatch.
+                assert_eq!(unsafe { encode_ct_64_vbmi(&x) }, expected);
+            }
+        }
     }
 
     #[test]
