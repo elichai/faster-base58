@@ -650,19 +650,35 @@ fn wrapped(
     k: &Kernels,
     fb: Option<(&Prepared, &[i32])>,
 ) {
+    wrapped_policy::<false>(out, a, b, scratch, t, k, fb);
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "same arguments as the existing wrapped NTT entry"
+)]
+fn wrapped_policy<const CT: bool>(
+    out: &mut [u64],
+    a: &[u64],
+    b: &[u64],
+    scratch: &mut [u64],
+    t: &Tables,
+    k: &Kernels,
+    fb: Option<(&Prepared, &[i32])>,
+) {
     let l = out.len();
     let n = 2 * l;
     debug_assert!(l.is_power_of_two() && n >= 8 && n.trailing_zeros() <= t.log);
     let (fa, scratch) = scratch.split_at_mut(l);
     let (fold_b, scratch) = scratch.split_at_mut(l);
     let a = if a.len() > l {
-        mul::fold_wrapped(fa, a);
+        mul::fold_wrapped_policy::<CT>(fa, a);
         &*fa
     } else {
         a
     };
     let b = if fb.is_none() && b.len() > l {
-        mul::fold_wrapped(fold_b, b);
+        mul::fold_wrapped_policy::<CT>(fold_b, b);
         &*fold_b
     } else {
         b
@@ -685,7 +701,38 @@ fn wrapped(
         (k.inverse)(r, p, tw);
     }
     (k.garner)([&mut *r1, &mut *r2, &mut *r3]);
-    crt::carry_wrapped(out, [r1, r2, r3]);
+    crt::carry_wrapped::<CT>(out, [r1, r2, r3]);
+}
+
+/// Benchmark plan for wrapped multiplication with public dimensions. Tables and
+/// scratch are allocated once, outside the timed calls. Not a public CT guarantee.
+#[cfg(feature = "__internals")]
+pub struct WrappedCarryBench {
+    tables: Tables,
+    kernels: Kernels,
+    scratch: Vec<u64>,
+    len: usize,
+}
+
+#[cfg(feature = "__internals")]
+impl WrappedCarryBench {
+    /// Create a plan for a power-of-two output length of at least four limbs.
+    #[must_use]
+    pub fn new(len: usize, portable: bool) -> Self {
+        assert!(len.is_power_of_two() && (4..=1 << (MAX_LOG - 1)).contains(&len));
+        Self {
+            tables: Tables::new((2 * len).ilog2().max(5)),
+            kernels: if portable { Kernels::portable() } else { Kernels::best() },
+            scratch: vec![0; 6 * len],
+            len,
+        }
+    }
+
+    /// Compare the current and fixed-work folding/end-around-carry policies.
+    pub fn run<const CT: bool>(&mut self, out: &mut [u64], a: &[u64], b: &[u64]) {
+        assert_eq!(out.len(), self.len);
+        wrapped_policy::<CT>(out, a, b, &mut self.scratch, &self.tables, &self.kernels, None);
+    }
 }
 
 /// One backend's kernels. Each works on one prime's residues, which stay in `(-q, q)`.

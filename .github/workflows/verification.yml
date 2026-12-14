@@ -92,6 +92,11 @@ jobs:
           cargo test --locked --no-default-features --features constant-time --test constant_time ${{ matrix.profile.args }}
           cargo test --locked --features constant-time --lib ct::tests ${{ matrix.profile.args }}
           cargo build --locked --no-default-features --features constant-time --example ct_audit ${{ matrix.profile.args }}
+      - name: Fixed-work NTT carry performance (informational)
+        if: matrix.caches.name == 'off' && matrix.profile.name == 'release'
+        run: |
+          cargo bench --locked --features __internals --bench ct_ntt_tune | tee "$RUNNER_TEMP/ct-ntt-tune.md"
+          cat "$RUNNER_TEMP/ct-ntt-tune.md" >> "$GITHUB_STEP_SUMMARY"
       - name: Compile every benchmark
         run: cargo build --locked --features ${{ matrix.caches.features }},check --benches ${{ matrix.profile.args }}
 
