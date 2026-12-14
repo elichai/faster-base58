@@ -692,3 +692,7 @@ The linked NTT fixture builds three modes under the release profile. To
 repeat without LTO, set `CARGO_PROFILE_RELEASE_LTO=off` for the whole
 [fixture loop](docs/constant-time.md#shared-code-and-linked-size). Use a
 separate target directory for each profile.
+
+The x86-64 release job runs `python3 scripts/check_ct.py` on automatic and
+scalar-ceiling linked consumers. The optional local `--memcheck` mode
+requires Valgrind and development headers. See the [review procedure](docs/constant-time.md#linked-checks-and-taint-boundary).

@@ -803,7 +803,6 @@ fn carry(out: &mut [u32], coef: impl Fn(usize) -> (u64, u64), add_len: usize) {
     carry_policy(out, coef, add_len, false);
 }
 
-#[inline(always)]
 fn carry_policy(out: &mut [u32], coef: impl Fn(usize) -> (u64, u64), add_len: usize, ct: bool) {
     const K: usize = 4;
     let step = |digit: &mut u32, i: usize, carry: u64| {

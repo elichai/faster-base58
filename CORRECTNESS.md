@@ -387,3 +387,8 @@ lemma models SIMD or establishes timing behavior.
 The radix carry tests compare the fixed and ordinary policies with a serial
 oracle, including partial quarters. See [the timing guide](docs/constant-time.md)
 for the scope of the separate `ct_radix_digit` proof.
+
+The fixed-width decoder tests all 256 values in each packed lane and
+compare portable and dispatched accumulation across partial blocks.
+The [linked review and taint driver](docs/constant-time.md#linked-checks-and-taint-boundary)
+supplement arithmetic checks and do not establish constant-time behavior.
