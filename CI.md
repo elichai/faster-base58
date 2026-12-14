@@ -692,3 +692,8 @@ The linked NTT fixture builds three modes under the release profile. To
 repeat without LTO, set `CARGO_PROFILE_RELEASE_LTO=off` for the whole
 [fixture loop](docs/constant-time.md#shared-code-and-linked-size). Use a
 separate target directory for each profile.
+
+The native CT job exercises the padded numeric trees with both
+`constant-time` and `__internals`. The Kani job enables `constant-time`
+for the column and radix digit lemmas. The binary carry lemmas run under
+the existing `ntt::proofs::` filter.

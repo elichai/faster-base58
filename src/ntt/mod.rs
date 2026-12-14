@@ -40,7 +40,7 @@ mod proofs;
     all(target_arch = "x86_64", target_feature = "sse2"),
     target_arch = "wasm32"
 ))]
-mod radix;
+pub(crate) mod radix;
 #[cfg(feature = "__internals")]
 pub use radix::{RadixCarryBench, radix_carry_bench};
 mod tables;

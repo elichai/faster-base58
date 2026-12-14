@@ -114,3 +114,26 @@ incoming carry below B = 58^5. Each remaining digit needs one conditional
 subtraction because both operands are below B. The Kani harness
 `ct_radix_digit` checks this last step. The caller must guarantee the full
 sum fits, including the low addend.
+
+## Padded numeric trees
+
+The internal `encode_ct_ntt` and `decode_ct_ntt` probes require both
+`constant-time` and `__internals` (hence allocation). They use the Bitcoin
+alphabet with numeric padding. Encoding returns 40 characters per started
+29-byte block. Decoding accepts arbitrary text lengths and returns 32 bytes
+per started 40-character block, including high zero padding. Empty inputs
+give empty outputs. The caller knows the original width separately.
+
+Each probe supports at most 2^20 blocks. Only a public size failure gives
+`None`. Invalid characters contribute zero and clear the decoder's
+`Choice`. Discard invalid results and explicitly check any excess high
+bytes before narrowing into a smaller type. These are experimental hooks,
+unsuitable for secrets pending target-specific review.
+
+Lengths, buffer alignment, dispatch, cache state, transform plans and scale
+powers are public. Payloads, leading zeros, digits, carries and validity
+are secret. [The tree invariants](../DESIGN.md#internal-fixed-work-conversion-trees)
+justify full-width products without trimming. The shared SIMD kernels,
+allocation behavior, release code generation and instruction timing still
+require review. Debug checks, zeroization and side channels outside the
+branch/address model are outside the contract.

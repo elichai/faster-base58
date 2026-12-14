@@ -53,6 +53,7 @@ pub fn decode_64(input: &[u8; 88]) -> CtOption<[u8; 64]> {
 }
 
 #[cfg(any(
+    feature = "__internals",
     test,
     not(all(
         target_arch = "aarch64",
@@ -61,7 +62,7 @@ pub fn decode_64(input: &[u8; 88]) -> CtOption<[u8; 64]> {
     ))
 ))]
 #[inline(always)]
-fn digit_to_ascii(d: u8) -> u8 {
+pub(crate) fn digit_to_ascii(d: u8) -> u8 {
     let ge = |n| Choice::from_u8_le(n, d).to_u8();
     b'1'.wrapping_add(d)
         .wrapping_add(7 * ge(9))
@@ -72,6 +73,7 @@ fn digit_to_ascii(d: u8) -> u8 {
 }
 
 #[cfg(any(
+    feature = "__internals",
     test,
     not(all(
         target_arch = "aarch64",
@@ -126,7 +128,7 @@ fn parse(input: &[u8], valid: &mut Choice) -> u64 {
 /// < BASE and every multiply-add fits in u128. The OR of the discarded
 /// high words is nonzero iff some prefix exceeds the output capacity.
 #[inline(always)]
-fn decode<const N: usize, const W: usize>(input: &[u8]) -> ([u8; N], Choice) {
+pub(crate) fn decode<const N: usize, const W: usize>(input: &[u8]) -> ([u8; N], Choice) {
     const { assert!(N == 8 * W && W > 0) };
     let (head, tail) = input.as_rchunks::<CHUNK>();
     let mut valid = Choice::TRUE;
