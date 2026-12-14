@@ -833,6 +833,7 @@ jobs:
       # Wider experimental obligations have separate documented timeout results.
       - run: >-
           python3 scripts/kani_guard.py -- cargo kani --lib --harness ntt::proofs:: --harness matrix::proofs::
+          --harness ntt::radix::proofs::
           --harness validity_matches_digit_table --harness leading_zero_split_is_exact
           --harness partial_chunk_matches_horner --harness two_limb_
           --harness wrapped_fold_preserves_residue --harness one_limb_production_multiply
