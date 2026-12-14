@@ -104,10 +104,22 @@ macro_rules! cases {
 }
 
 cases!(
-    size32, 32, 44, encode_32, decode_32, encode_32_canonical,
-    decode_32_padded, decode_32_canonical
+    size32,
+    32,
+    44,
+    encode_32,
+    decode_32,
+    encode_32_canonical,
+    decode_32_padded,
+    decode_32_canonical
 );
 cases!(
-    size64, 64, 88, encode_64, decode_64, encode_64_canonical,
-    decode_64_padded, decode_64_canonical
+    size64,
+    64,
+    88,
+    encode_64,
+    decode_64,
+    encode_64_canonical,
+    decode_64_padded,
+    decode_64_canonical
 );

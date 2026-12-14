@@ -9,10 +9,11 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[1]
 EXACT = {'Cargo.toml', 'Cargo.toml.orig', 'Cargo.lock', '.cargo_vcs_info.json',
          'README.md', 'DESIGN.md', 'CORRECTNESS.md', 'REFERENCES.md',
-         'LICENSE-MIT', 'LICENSE-APACHE', 'docs/README.md', 'docs/performance.md'}
+         'LICENSE-MIT', 'LICENSE-APACHE', 'docs/README.md', 'docs/performance.md',
+         'docs/constant-time.md', 'examples/ct_audit.rs'}
 REQUIRED = {'Cargo.toml', 'src/lib.rs', 'README.md', 'DESIGN.md', 'CORRECTNESS.md',
             'REFERENCES.md', 'LICENSE-MIT', 'LICENSE-APACHE', 'docs/README.md',
-            'docs/performance.md', 'assets/graphs/m5-public.svg',
+            'docs/constant-time.md', 'examples/ct_audit.rs', 'docs/performance.md', 'assets/graphs/m5-public.svg',
             'assets/graphs/wasm-public.svg', 'assets/graphs/gcp-public.svg'}
 
 def require(condition, message):

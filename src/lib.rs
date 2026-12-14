@@ -158,11 +158,11 @@ mod batched;
 #[cfg(feature = "check")]
 mod check;
 mod common;
-#[cfg(feature = "constant-time")]
-pub mod ct;
 mod config;
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 mod cpu;
+#[cfg(feature = "constant-time")]
+pub mod ct;
 #[cfg(any(feature = "alloc", test, kani))]
 mod dc;
 mod encode;

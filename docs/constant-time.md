@@ -47,9 +47,6 @@ against leading zero bytes plus significant Base58 digits.
   generate/propagate correction optimization, forced-backend tests, Kani
   carry lemmas, and dedicated benchmarks and stronger statistical timing infrastructure.
 
-The checked-in lockfile entries use registry checksums from the upstream
-RustCrypto elliptic-curves lockfile; Cargo must confirm the resolution.
-
 ## Reproducible smoke timing and assembly entry points
 
 ```sh
