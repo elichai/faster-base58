@@ -5,6 +5,15 @@ Miri and Kani. They do not prove arbitrary-length conversion or every SIMD
 instruction. See [DESIGN.md](DESIGN.md) for the implementation and [CI.md](CI.md)
 for CI jobs and local commands.
 
+## Optional x86 VBMI parsing
+
+The x86 Miri kernel suite runs `matrix::x86::tests::vbmi_matches_portable`
+with AVX-512 enabled. It compares validation and radix groups with the
+portable parser and checks guard words around the destination, including
+partial heads. Run the ordinary matrix tests with `RUSTFLAGS="--cfg vbmi_decode"`
+to exercise dispatch on capable hardware. The direct kernel test skips
+on unsupported CPUs. Interpreter results establish no native timing bound.
+
 ## Recorded check scope
 
 [CI](.github/workflows/verification.yml) is the record for each commit; a passing
