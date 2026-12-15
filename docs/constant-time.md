@@ -33,8 +33,8 @@ against leading zero bytes plus significant Base58 digits.
 |---|---|---|---|
 | Portable | scalar | scalar | packed scalar |
 | x86-64 SSE4.1 | scalar | scalar | 16-byte SSSE3 shuffles and SSE4.1 test |
-| x86-64 AVX2 | scalar | AVX2 | 32-byte AVX2 shuffles |
-| x86-64 AVX2 + AVX-512F/BW/VL/VBMI | scalar | VBMI | AVX2 or opt-in VBMI |
+| x86-64 AVX2 | AVX2 | AVX2 | 32-byte AVX2 shuffles |
+| x86-64 AVX2 + AVX-512F/BW/VL/VBMI | AVX2 | VBMI | AVX2 or opt-in VBMI |
 | Little-endian AArch64 NEON | NEON | NEON | 16-byte register tables |
 | Wasm SIMD128 | scalar | SIMD128 | 16-byte swizzles |
 
@@ -43,6 +43,11 @@ selects the 64-byte matrix parser for numeric decode and its callers.
 The short head writes one or two 32-byte panels. Its mask depends only
 on the public character count. All payload lookups stay in registers.
 The generic build retains AVX2 as the highest decoder tier.
+
+The x86 32-byte numeric encoder uses AVX2 column sums and a single
+fixed carry chain. The top group has five zero columns. Its first 20
+characters are discarded at a fixed offset, and the final store starts
+at byte 12 of the 44-byte result. Ordinary 32-byte encoding stays scalar.
 
 x86 uses the existing runtime feature checks in descending order.
 SSSE3 alone and SSE4.2 have no separate dispatch. AVX-512F alone does
