@@ -495,7 +495,7 @@ runs cancel a run in progress. Dispatch inputs: `run_nightly` (boolean),
 
 | Job | Checks | Platforms | Trigger |
 | --- | --- | --- | --- |
-| `isa_smoke` | Replays 32 fixed encode/decode/Base58Check/mul inputs with ASan and debug assertions under AVX2 and SSE4.1 ceilings, cache off/on; checks the selected ceiling; no mutations or coverage uploads | One x86-64 Linux job, generic CPU | All |
+| `isa_smoke` | Replays 32 fixed encode/decode/Base58Check/mul inputs with ASan and debug assertions under AVX2 and SSE4.1 ceilings, cache off/on; also replays CT inputs with cache off; checks the selected ceiling; no mutations or coverage uploads | One x86-64 Linux job, generic CPU | All |
 | `corpus_snapshot` | Validates the head of `fuzz-corpus` and pins its revision | x86-64 Linux | All |
 | `fuzz_coverage` | Replays seeds and the pinned corpus with ASan, without mutation, and exports source coverage; two solo encode lanes and one shared decode/check/mul lane per row; uploads to Codecov on pushes and same-repository pull requests | x86-64 Linux, generic CPU, cache off and on; arm64 Linux, generic CPU, cache on; all six targets across three lanes | All |
 | `nightly` | Mutation campaigns seeded by the run ID, with debug assertions and overflow checks, and value profile in the cache rows; writes provenance and uploads the campaign | x86-64 and arm64 Linux, generic CPU, cache off and on | Schedule; dispatch with `run_nightly` |
@@ -505,7 +505,9 @@ runs cancel a run in progress. Dispatch inputs: `run_nightly` (boolean),
 
 The full-corpus workflow rows use detected host dispatch. The separate
 `isa_smoke` job runs both [ISA ceilings](fuzz/README.md#x86-isa-ceilings) with both
-cache policies, sharing build dependencies. It uses fixed named seed files and
+cache policies, sharing build dependencies. A separate cache-off pass exercises
+the [CT targets](fuzz/README.md#constant-time-api) under each ceiling.
+It uses fixed named seed files and
 does not check out the stored corpus. Run it locally with
 `bash fuzz/smoke-isa.sh "$nightly"`; it needs x86-64 with AVX2 and the pinned
 nightly/C++ compiler setup. Its logs are retained for 14 days. Sustained capped
