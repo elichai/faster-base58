@@ -8,6 +8,7 @@ edition = "2024"
 cargo-fuzz = true
 
 [features]
+constant-time = ["faster-base58/constant-time"]
 cache = ["faster-base58/cache"]
 compact = ["faster-base58/compact"]
 # Keep the slower structured targets out of general build/replay lanes.
@@ -52,6 +53,14 @@ doc = false
 bench = false
 
 [[bin]]
+name = "ct_tree"
+path = "fuzz_targets/ct_tree.rs"
+required-features = ["constant-time"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "encode_full_width"
 path = "fuzz_targets/encode_full_width.rs"
 required-features = ["full-width"]
@@ -63,6 +72,14 @@ bench = false
 name = "decode_full_width"
 path = "fuzz_targets/decode_full_width.rs"
 required-features = ["full-width"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ct_fixed"
+path = "fuzz_targets/ct_fixed.rs"
+required-features = ["constant-time"]
 test = false
 doc = false
 bench = false

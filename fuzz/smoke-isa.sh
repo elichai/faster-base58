@@ -35,6 +35,18 @@ replay() {
         "$FASTER_BASE58_FUZZ_MAX_ISA" "$smoke_features" "$smoke_target" "$#" "$((SECONDS - smoke_started))"
 }
 
+# The experimental padded tree also needs multi-leaf seeds.
+smoke_features=constant-time
+for smoke_isa in avx2 sse41; do
+    export FASTER_BASE58_FUZZ_MAX_ISA=$smoke_isa
+    replay ct_tree \
+        "$smoke_seeds/encode_all/pattern-0" \
+        "$smoke_seeds/encode_all/pattern-32" \
+        "$smoke_seeds/encode_all/pattern-512" \
+        "$smoke_seeds/decode_all/carry-512" \
+        "$smoke_seeds/decode_all/malformed-64"
+done
+
 for smoke_features in check check,cache; do
     for smoke_isa in avx2 sse41; do
         export FASTER_BASE58_FUZZ_MAX_ISA=$smoke_isa
@@ -75,6 +87,18 @@ for smoke_features in check check,cache; do
             "$smoke_seeds/mul_all/ifma-band" \
             "$smoke_seeds/mul_all/ntt-large"
     done
+done
+
+# CT entry points have a separate Cargo feature. Keep ordinary replays unchanged.
+smoke_features=constant-time
+for smoke_isa in avx2 sse41; do
+    export FASTER_BASE58_FUZZ_MAX_ISA=$smoke_isa
+    replay ct_fixed \
+        "$smoke_seeds/encode_all/pattern-32" \
+        "$smoke_seeds/encode_all/zeros-64" \
+        "$smoke_seeds/decode_all/array-exact-32" \
+        "$smoke_seeds/decode_all/array-exact-64" \
+        "$smoke_seeds/decode_all/malformed-64"
 done
 
 printf 'ISA smoke replay passed; logs: %s\n' "$smoke_logs"

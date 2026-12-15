@@ -137,6 +137,23 @@ Linux CI installs `clang-23` and `libclang-rt-23-dev` from the signed
 `apt.llvm.org` LLVM 23 repository. The package revision may advance within LLVM
 23, but the compiler major remains matched to Rust's LLVM runtime.
 
+### Constant-time API
+
+Enable the fuzz crate's `constant-time` feature. The `ct_fixed` target
+checks both fixed widths against bs58. Each input supplies binary bytes
+and raw text. Short fields are left padded and byte 45 or 89, if present,
+supplies an independent canonical length. The oracle drops leading zeros
+only for numeric decoding. Validity is explicitly exposed in the harness.
+
+Run from the repository root with the pinned nightly and cargo-fuzz.
+These targets are outside the shared corpus store. The ISA smoke job
+replays fixed seeds under both x86 ceilings with cache off. Sustained
+mutation campaigns are separate from these correctness checks.
+
+```sh
+cargo +"$nightly" fuzz run --sanitizer address --features constant-time ct_fixed -- -max_len=89 -max_total_time=60
+```
+
 ### x86 ISA ceilings
 
 `FASTER_BASE58_FUZZ_MAX_ISA=host|avx2|sse41` selects a ceiling at **build time**
@@ -165,13 +182,13 @@ and diagnostic hook exist only under `cfg(fuzzing)`. Ordinary consumer builds
 retain their normal feature detection and have no ceiling checks or state.
 
 The corpus workflow adds one `isa_smoke` job on pull requests and its other
-triggers. [smoke-isa.sh](smoke-isa.sh) replays 24 named inputs through `encode_all`,
-`decode_all` and `check_all`, under both ceilings and both cache policies: 96 fixed
-input executions. Cases cover empty/zero inputs, fixed widths and a split-carry
+triggers. [smoke-isa.sh](smoke-isa.sh) replays 32 named inputs through `encode_all`,
+`decode_all`, `mul_all` and `check_all` under both ceilings and both cache policies,
+plus the [CT replays](#constant-time-api) with cache off. Cases cover empty/zero inputs, fixed widths and a split-carry
 fallback, Matrix sizes, large inputs through 65,537 bytes, array decoding,
 malformed text, and Base58Check. It uses ASan and debug assertions, disables compare
 tracing, and verifies each binary's ceiling receipt. A mismatch or unsupported
-requested ISA fails. It shares a build directory across the four builds.
+requested ISA fails. It shares a build directory across builds.
 
 Run the same check from the repository root on an x86-64 host with AVX2:
 
@@ -185,6 +202,16 @@ The full-corpus coverage and nightly mutation rows retain host dispatch. Sustain
 capped campaigns remain manual. A hosted x86 job can select AVX2 or AVX-512
 depending on its runner; a host row does not guarantee either ISA. When retaining
 inputs from capped campaigns, preserve the union of each mode's minimization results.
+
+### Padded CT tree campaign
+
+The `ct_tree` target compares padded numeric encoding, raw decoding and
+round trips. It caps input at 1,024 bytes to bound allocation and quadratic
+oracle cost. Include lengths around 29, 40, 58, 80 and 928 in local seeds.
+
+```sh
+cargo +"$nightly" fuzz run --sanitizer address --features constant-time ct_tree -- -max_len=1024 -max_total_time=60
+```
 
 ### Campaigns and corpora
 
