@@ -684,8 +684,8 @@ node --check scripts/wasm_allocations.mjs
 ```
 
 The native release matrix runs `cargo bench --locked --features __internals
---bench ct_ntt_tune`. The warm timing comparison includes an A/A control
-and has no pass/fail timing threshold. See [the timing guide](docs/constant-time.md)
+--bench ct_ntt_tune`. The [policy microbenchmarks](docs/performance.md#fixed-work-arithmetic-microbenchmarks) include an A/A control
+and have no pass/fail timing threshold. See [the timing guide](docs/constant-time.md)
 for the separate fixed-width API checks.
 
 The linked NTT fixture builds three modes under the release profile. To

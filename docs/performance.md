@@ -622,3 +622,30 @@ Wasm timing uses Node/V8 elapsed time, not native process CPU time. Build with
 `scripts/public_bench.py --wasm`. Allocation-counting modules are excluded from
 ordinary timing. Criterion uses wall time; some comparator adapters own their
 results while Auto reuses caller buffers, so report that distinction.
+
+## Fixed-work arithmetic microbenchmarks
+
+Run `cargo bench --locked --features __internals --bench ct_ntt_tune`.
+Every function with a public `ct: bool` policy needs a paired benchmark of
+both arms at the same width on the same input. Keep the mapping current
+when adding or removing a policy.
+
+| Row | Measured functions | Input |
+| --- | --- | --- |
+| wrapped CRT carry | `carry_wrapped` | post-Garner residues of a wrapped product |
+| wrapped NTT, with and without folding | `wrapped_policy` | full limbs, one or two blocks |
+| radix carry | `radix_carry_bench_impl` and `carry_policy` | bounded coefficient pairs, no transform |
+| radix finish | `ntt_finish_policy` including fused `carry_policy` | inverse-transform output before Garner |
+| radix NTT | `RadixCarryBench::run_policy` | full product of two half-width inputs |
+
+The isolated rows check both outputs against the corresponding product
+before timing. Wrapped carry reads the aligned scratch left by the product.
+Radix finish overwrites its input, so each batch starts from fresh copies
+of the same three planes. Copying, allocation and transform setup are
+outside the timer. The working set and timer overhead differ across rows.
+
+Compare within a row. The harness rotates fast, fixed-work and fast control
+over nine rounds, reporting median nanoseconds, median paired ratio, its
+observed range and the fast/fast ratio. Repeat across fresh processes.
+Check ordinary consumers and linked sections with and without LTO before
+removing a fast path. Similar timings alone cannot establish constant time.
