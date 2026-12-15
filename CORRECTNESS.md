@@ -168,6 +168,10 @@ because Wasm panics abort. [CI.md](CI.md#test-jobs) gives the local commands.
 
 ## Fuzzing and sanitizers
 
+The [CT differential targets](fuzz/README.md#constant-time-api) use bs58
+as a numeric and canonical oracle. Their ISA smoke replays test correctness
+only. Secret-dependent timing needs separate analysis.
+
 The [two general differential targets](fuzz/README.md) compare all backend
 wrappers and both allocation policies: values, capacities, suffixes, canaries, owned
 helpers and malformed input. Decode also maps bytes to valid digits and inserts
