@@ -217,6 +217,18 @@ mod parse_simd;
         kani
     )
 ))]
+mod parse_vbmi;
+#[cfg(all(
+    target_arch = "x86_64",
+    target_feature = "sse2",
+    any(
+        feature = "constant-time",
+        feature = "cache",
+        test,
+        feature = "__internals",
+        kani
+    )
+))]
 mod parse_x86;
 #[cfg(test)]
 mod tests;
