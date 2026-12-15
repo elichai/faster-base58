@@ -153,6 +153,61 @@ transforms; cyclic/negacyclic pieces reduce padding. Negacyclic transforms
 shorten some reciprocal work. The `2^23`-point transform cap supports the
 coefficient bounds; larger products split. It is not an input limit.
 
+### Fixed matrix bounds
+
+Write the input as a sum of words `w[k] * 2^(32k)`, starting at the low end.
+In the [fixed encoder](src/encode/matrix/fixed.rs), row `k` expands that power
+in base `B = 58^4`. Exchanging the word and digit sums gives column
+`t[j] = sum_k w[k] * rows[k][j]`. A carry replaces `t[j]` by its remainder
+and adds its quotient to the next column, preserving the weighted sum.
+
+`Table::check` uses the actual row digits and reserves `floor(u64::MAX / B)`
+in every column for the incoming carry. The first carry is zero. Each
+checked sum fits in `u64`, so dividing it by `B` gives at most the amount
+reserved in the next column.
+`tables_hold_the_powers` independently reconstructs each power and checks
+where each [SIMD panel](src/encode/matrix/x86.rs) can start.
+
+For a segment starting with column `t` and incoming carry `c`, the extra
+carry into its second column is
+`floor(((t mod B) + c) / B)`. If adding that to the second digit stays
+below `B`, the segment's outgoing carry is unchanged. This is why
+`carry_split` can accept all boundaries together when every check passes.
+Otherwise it discards the result. The Kani harness
+`fixed_split_carry_matches_serial` checks successful repairs for three
+two-column segments under its input bounds. The unit test
+`split_carry_matches_serial` also exercises the fallback condition.
+
+### Radix coefficients and carries
+
+The [radix encoder](src/ntt/radix.rs) uses `R = 58^5`. For operand lengths
+`m` and `n` in radix digits, each ordinary convolution coefficient contains
+at most `min(m, n)` products. Since `m + n <= 2^23`, the coefficient is at
+most `2^22 * (R - 1)^2`, below the product of the [three primes](src/ntt/tables.rs).
+This bound applies after recombining any cyclic and negacyclic pieces.
+The addend enters later, outside the transform.
+
+[Garner reconstruction](src/ntt/crt.rs) gives
+`x = r1 + q1 * v2 + q1 * q2 * v3`. To extract a digit without dividing a
+wide integer, write `q1 * q2 = R * h + l`. Then `ntt_finish` computes
+
+```text
+low        = r1 + q1 * v2 + l * v3 + incoming + addend_digit
+digit      = low mod R
+next_carry = floor(low / R) + h * v3
+```
+
+The first two terms together are below `q1 * q2`. With `v3 < q3` and
+`incoming <= CARRY_BOUND`, the first compile-time check on `LOW_MAX`
+ensures the low sum fits in `u64`. The second proves the same carry bound
+for the next step. Each quarter starts with zero carry, so the omitted
+contribution at each internal boundary is the preceding quarter's carry times
+the place value there. Adding these contributions can ripple across
+several quarters, as tested by
+`quarter_carries_reach_nonzero_tails_and_cross_quarters` in the radix module.
+See the [arithmetic references](REFERENCES.md#implementation-and-arithmetic-references)
+for the matrix method and mixed-radix reconstruction.
+
 ## Automatic selection
 
 Crossovers are tuning choices, not input limits. After the tiny and fixed routes,
