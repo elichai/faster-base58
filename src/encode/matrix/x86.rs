@@ -13,7 +13,7 @@ use crate::BufferTooSmall;
 use crate::common::ALPHABET;
 use crate::encode::max_encoded_len;
 
-/// Fixed 32-byte encoding uses scalar kernels: they beat AVX2 on measured Zen 5.
+/// Ordinary 32-byte encoding uses scalar kernels: they beat AVX2 on measured Zen 5.
 pub(crate) fn encode_fixed_32(x: &[u8; 32], output: &mut [u8]) -> Result<usize, BufferTooSmall> {
     fixed::portable::encode_32_portable(x, output)
 }
@@ -203,6 +203,30 @@ pub(super) fn encode_64_vbmi(x: &[u8; 64], output: &mut [u8]) -> Result<usize, B
     store(out[32 - skip..].first_chunk_mut().unwrap(), c1);
     store(out[64 - skip..].first_chunk_mut().unwrap(), c2);
     Ok(n)
+}
+
+#[cfg(feature = "constant-time")]
+#[target_feature(enable = "avx2")]
+pub(super) fn encode_ct_32_avx2(x: &[u8; 32]) -> [u8; 44] {
+    let t = cols_avx2_body!(x, &fixed::TABLE_32, 32, 8, 12);
+    let r = fixed::carry_ct::<12, 11, 1>(&t);
+    // Only the low 11 columns are live. Share the 64-byte encoder's
+    // lane order and overlap the final store at the public offset 12.
+    // A zero-extended input to the 64-byte encoder saved code space but
+    // more than doubled the AVX2 latency here. Keep the shorter carry chain.
+    let mut padded = [0; 24];
+    padded[..12].copy_from_slice(&r);
+    let c = lanes(&padded);
+    let mut out = [0; 44];
+    store(
+        out.first_chunk_mut().unwrap(),
+        shift(alphabet(group(c[2], c[3])), 20),
+    );
+    store(
+        out[12..].first_chunk_mut().unwrap(),
+        alphabet(group(c[4], c[5])),
+    );
+    out
 }
 
 // The numeric kernels and register-only alphabet maps are shared with the
@@ -444,6 +468,12 @@ mod tests {
             expected[88 - text.len()..].copy_from_slice(&text);
             assert_eq!(fixed::ct_64_portable(&x), expected);
             if crate::cpu::avx2() {
+                let short = x.first_chunk::<32>().unwrap();
+                let text = bs58::encode(short).into_vec();
+                let mut padded = [b'1'; 44];
+                padded[44 - text.len()..].copy_from_slice(&text);
+                // SAFETY: AVX2 detected above.
+                assert_eq!(unsafe { encode_ct_32_avx2(short) }, padded);
                 // SAFETY: AVX2 detected above.
                 assert_eq!(unsafe { encode_ct_64_avx2(&x) }, expected);
             }

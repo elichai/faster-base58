@@ -295,6 +295,11 @@ pub(super) fn carry_split<const C: usize, const K: usize>(
 // output's leading ones. Dispatch depends only on public CPU features.
 #[cfg(feature = "constant-time")]
 pub(crate) fn encode_ct_32(x: &[u8; 32]) -> [u8; 44] {
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    if crate::cpu::avx2() {
+        // SAFETY: AVX2 was detected above.
+        return unsafe { super::x86::encode_ct_32_avx2(x) };
+    }
     core::cfg_select! {
         all(target_arch = "aarch64", target_endian = "little", target_feature = "neon") => {
             super::neon::encode_ct_32(x)
