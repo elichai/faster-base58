@@ -1,23 +1,92 @@
-//! Experimental fixed-size, fixed-work Base58 conversions.
+//! Experimental fixed-work conversions for 32- and 64-byte values.
 //!
-//! This API uses the Bitcoin alphabet but **numeric**, left-padded Base58:
-//! 32 bytes always encode to 44 characters, and 64 bytes to 88. An ordinary
-//! Bitcoin Base58 decoder interprets extra leading '1' characters as extra
-//! zero bytes. Use the canonical wrappers for interoperability.
+//! Enable the `constant-time` feature to use this module. It requires neither
+//! `std` nor `alloc`. All functions use the same Bitcoin alphabet as
+//! [`Base58::bitcoin()`](crate::Base58::bitcoin), without a version or checksum.
 //!
-//! All conversion loops, addresses and output sizes are intended to depend
-//! only on public dimensions and CPU capabilities. Invalid bytes and overflow
-//! are accumulated into a [`Choice`], not early errors. No allocation is
-//! required. The caller must not branch on validity or use secret lengths as
-//! offsets unless intentionally declassifying them.
+//! # Which representation should I use?
 //!
-//! # Security status
+//! The [ordinary encoder](crate::Base58::encode) preserves the byte string.
+//! It emits one `1` per leading zero byte, then the Base58 digits of the
+//! remaining value. The encoded length varies with the input.
 //!
-//! This is an experimental constant-time candidate, not a verified guarantee.
-//! Compiler output, instruction latency, and microarchitectural behavior must
-//! be audited per target/toolchain, especially Wasm and 32-bit targets. This
-//! API does not zeroize temporaries or protect against power/EM leakage.
-//! See the repository's constant-time verification notes.
+//! [`encode_32`] and [`encode_64`] interpret the bytes as an unsigned big-endian
+//! integer and pad its digits on the left with `1` to exactly 44 or 88 ASCII
+//! bytes, respectively. The field width determines the decoded byte count.
+//! An ordinary decoder counts *every* leading `1` as a zero byte, so sending
+//! the entire field can add zero bytes to the result.
+//!
+//! To send ordinary Base58, use [`encode_32_canonical`] or [`encode_64_canonical`].
+//! [`Canonical::padded`] gives the full numeric field. [`Canonical::expose_bytes`]
+//! gives just the canonical suffix, including the `1`s that represent actual
+//! leading zero bytes. Use it only when the length may be revealed.
+//!
+//! # Decoding
+//!
+//! All decoders require Bitcoin Base58 characters and a value that fits in
+//! 256 or 512 bits, respectively. They return 32 or 64 big-endian bytes,
+//! including any leading zeros.
+//!
+//! * [`decode_32`] and [`decode_64`] take arrays of exactly 44 or 88 ASCII bytes.
+//!   Leading `1`s contribute zero to the number. These functions do not check
+//!   whether the full field is a canonical encoding of the returned bytes.
+//! * [`decode_32_canonical`] and [`decode_64_canonical`] accept ordinary Base58
+//!   slices, including shorter strings. The input must be 32–44 or 64–88
+//!   characters **and** decode to exactly 32 or 64 bytes under ordinary rules.
+//!   Adding or removing a leading `1` changes that byte count.
+//! * [`decode_32_padded`] and [`decode_64_padded`] take the full numeric array
+//!   and a claimed canonical length. They check that length against the
+//!   number of significant digits plus the decoded leading zero bytes.
+//!
+//! The [ordinary decoder](crate::Base58::decode) reports [`crate::Error`] on
+//! failure. Here a [`CtOption`] carries a single validity flag covering invalid
+//! characters, overflow and any applicable length checks. Keep
+//! [`CtOption::is_some`] as a [`Choice`] while validity is secret. An invalid
+//! result has no usable decoded value. Once validity may be revealed, use
+//! [`CtOption::into_option`] and handle `None`.
+//!
+//! # Example
+//!
+//! The lengths and validity in this example are public.
+//!
+//! ```
+//! use faster_base58::{Base58, ct};
+//!
+//! let ordinary = Base58::bitcoin();
+//! let bytes = [0u8; 32];
+//! let field = ct::encode_32(&bytes);
+//! assert_eq!(field, [b'1'; 44]);
+//! assert_eq!(ct::decode_32(&field).into_option(), Some(bytes));
+//! assert_eq!(ordinary.decode(field).into_array::<44>()?, [0; 44]);
+//!
+//! let mut buf = [0; 44];
+//! let text = ordinary.encode(bytes).onto(&mut buf)?;
+//! assert_eq!(text.as_bytes(), &[b'1'; 32]);
+//! assert_eq!(ct::decode_32_canonical(text.as_bytes()).into_option(), Some(bytes));
+//! assert!(ct::decode_32_canonical(&field).into_option().is_none());
+//! assert_eq!(ct::decode_32_padded(&field, 32).into_option(), Some(bytes));
+//!
+//! let canonical = ct::encode_32_canonical(&bytes);
+//! assert_eq!(ordinary.decode(canonical.expose_bytes()).into_array::<32>()?, bytes);
+//! # Ok::<(), faster_base58::Error>(())
+//! ```
+//!
+//! # Timing scope
+//!
+//! The selected width, CPU capabilities and input slice lengths are public.
+//! Canonical slice decoders can reject an out-of-range length immediately.
+//! For a given width, CPU and slice length, the conversion aims to keep
+//! control flow and memory addresses independent of the payload, validity
+//! and claimed or computed canonical length. Use the padded interface when
+//! the canonical length must remain secret.
+//! [`Canonical::expose_len`] reveals it, and [`Canonical::expose_bytes`] also
+//! uses it as an offset. Branching on validity reveals that bit. The ordinary
+//! API makes no constant-time promise, even with a fixed-size output array.
+//!
+//! This design requires review of compiler output and instruction timing for
+//! each target and toolchain, especially Wasm and 32-bit targets. It provides
+//! no universal timing guarantee, temporary zeroization or power/EM protection.
+//! See `docs/constant-time.md` in the repository for verification guidance.
 
 pub use ctutils::{Choice, CtOption};
 
