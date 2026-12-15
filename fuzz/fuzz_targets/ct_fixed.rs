@@ -1,13 +1,16 @@
 #![no_main]
 
-use faster_base58::ct;
+use faster_base58::{Base58, ct};
 use libfuzzer_sys::fuzz_target;
 #[path = "../isa.rs"]
 mod isa;
 
+fn ct() -> ct::ConstantTime {
+    Base58::bitcoin().constant_time().unwrap()
+}
+
 macro_rules! check {
-    ($data:expr, $n:literal, $width:literal, $encode:ident, $decode:ident,
-     $canonical:ident, $padded:ident, $decode_canonical:ident) => {{
+    ($data:expr, $n:literal, $width:literal) => {{
         let data = $data;
         let mut input = [0; $n];
         let len = data.len().min($n);
@@ -15,10 +18,10 @@ macro_rules! check {
         let expected = bs58::encode(input).into_vec();
         let mut text = [b'1'; $width];
         text[$width - expected.len()..].copy_from_slice(&expected);
-        assert_eq!(ct::$encode(&input), text);
-        assert_eq!(ct::$canonical(&input).expose_bytes(), expected);
-        assert_eq!(ct::$decode(&text).unwrap(), input);
-        assert_eq!(ct::$decode_canonical(&expected).unwrap(), input);
+        assert_eq!(ct().encode(&input).padded(), text);
+        assert_eq!(ct().encode(&input).canonical().expose_bytes(), expected);
+        assert_eq!(ct().decode::<$n>(&text).padded().unwrap(), input);
+        assert_eq!(ct().decode::<$n>(&expected).canonical().unwrap(), input);
 
         // Let the fuzzer mutate text and the claimed length independently.
         // Numeric fields discard padding, canonical strings preserve zero bytes.
@@ -29,7 +32,7 @@ macro_rules! check {
             .as_deref()
             .and_then(|v| <[u8; $n]>::try_from(v).ok());
         assert_eq!(
-            Option::<[u8; $n]>::from(ct::$decode_canonical(raw)),
+            Option::<[u8; $n]>::from(ct().decode::<$n>(raw).canonical()),
             canonical
         );
         let numeric = decoded.and_then(|bytes| {
@@ -41,17 +44,20 @@ macro_rules! check {
         });
         let mut field = [b'1'; $width];
         field[$width - raw.len()..].copy_from_slice(raw);
-        assert_eq!(Option::<[u8; $n]>::from(ct::$decode(&field)), numeric);
+        assert_eq!(
+            Option::<[u8; $n]>::from(ct().decode::<$n>(&field).padded()),
+            numeric
+        );
         let padded =
             numeric.filter(|bytes| bs58::encode(bytes).into_vec().len() == usize::from(claimed));
         assert_eq!(
-            Option::<[u8; $n]>::from(ct::$padded(&field, claimed)),
+            Option::<[u8; $n]>::from(ct().decode::<$n>(&field).padded_canonical(claimed)),
             padded
         );
     }};
 }
 
 fuzz_target!(init: isa::init(), |data: &[u8]| {
-    check!(data, 32, 44, encode_32, decode_32, encode_32_canonical, decode_32_padded, decode_32_canonical);
-    check!(data, 64, 88, encode_64, decode_64, encode_64_canonical, decode_64_padded, decode_64_canonical);
+    check!(data, 32, 44);
+    check!(data, 64, 88);
 });

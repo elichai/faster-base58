@@ -1,11 +1,14 @@
 #![cfg(feature = "constant-time")]
 
-use faster_base58::ct;
+use faster_base58::{Base58, ct};
 use proptest::prelude::*;
 
+fn ct() -> ct::ConstantTime {
+    Base58::bitcoin().constant_time().unwrap()
+}
+
 macro_rules! cases {
-    ($name:ident, $n:literal, $l:literal, $enc:ident, $dec:ident,
-     $canon:ident, $padded:ident, $canonical_dec:ident) => {
+    ($name:ident, $n:literal, $l:literal) => {
         mod $name {
             use super::*;
 
@@ -13,16 +16,21 @@ macro_rules! cases {
                 let expected = bs58::encode(input).into_vec();
                 let mut padded = [b'1'; $l];
                 padded[$l - expected.len()..].copy_from_slice(&expected);
-                assert_eq!(ct::$enc(&input), padded);
-                assert_eq!(ct::$dec(&padded).unwrap(), input);
-                let canonical = ct::$canon(&input);
+                assert_eq!(ct().encode(&input).padded(), padded);
+                assert_eq!(ct().decode::<$n>(&padded).padded().unwrap(), input);
+                let canonical = ct().encode(&input).canonical();
                 assert_eq!(canonical.padded(), &padded);
                 assert_eq!(canonical.expose_bytes(), expected);
-                assert_eq!(ct::$canonical_dec(&expected).unwrap(), input);
-                assert_eq!(ct::$padded(&padded, canonical.expose_len()).unwrap(), input);
+                assert_eq!(ct().decode::<$n>(&expected).canonical().unwrap(), input);
+                assert_eq!(
+                    ct().decode::<$n>(&padded)
+                        .padded_canonical(canonical.expose_len())
+                        .unwrap(),
+                    input
+                );
                 for len in 0..=u8::MAX {
                     assert_eq!(
-                        bool::from(ct::$padded(&padded, len).is_some()),
+                        bool::from(ct().decode::<$n>(&padded).padded_canonical(len).is_some()),
                         len == canonical.expose_len()
                     );
                 }
@@ -30,6 +38,13 @@ macro_rules! cases {
 
             #[test]
             fn boundaries() {
+                for len in [0, $l - 1, $l + 1] {
+                    let text = &[b'1'; $l + 1][..len];
+                    assert!(bool::from(ct().decode::<$n>(text).padded().is_none()));
+                    assert!(bool::from(
+                        ct().decode::<$n>(text).padded_canonical($n).is_none()
+                    ));
+                }
                 check([0; $n]);
                 check([255; $n]);
                 for zero in 0..$n {
@@ -45,10 +60,16 @@ macro_rules! cases {
                 let text = bs58::encode(overflow).into_vec();
                 let mut padded = [b'1'; $l];
                 padded[$l - text.len()..].copy_from_slice(&text);
-                assert!(bool::from(ct::$dec(&padded).is_none()));
-                assert!(bool::from(ct::$dec(&[b'z'; $l]).is_none()));
-                assert!(bool::from(ct::$canonical_dec(&[b'1'; $n - 1]).is_none()));
-                assert!(bool::from(ct::$canonical_dec(&[b'1'; $n + 1]).is_none()));
+                assert!(bool::from(ct().decode::<$n>(&padded).padded().is_none()));
+                assert!(bool::from(
+                    ct().decode::<$n>(&[b'z'; $l]).padded().is_none()
+                ));
+                assert!(bool::from(
+                    ct().decode::<$n>(&[b'1'; $n - 1]).canonical().is_none()
+                ));
+                assert!(bool::from(
+                    ct().decode::<$n>(&[b'1'; $n + 1]).canonical().is_none()
+                ));
             }
 
             #[test]
@@ -59,7 +80,7 @@ macro_rules! cases {
                         let mut input = [b'1'; $l];
                         input[i] = c;
                         if !alphabet.contains(&c) {
-                            assert!(bool::from(ct::$dec(&input).is_none()));
+                            assert!(bool::from(ct().decode::<$n>(&input).padded().is_none()));
                         }
                     }
                 }
@@ -75,12 +96,12 @@ macro_rules! cases {
                 fn alphabet_text(input in proptest::collection::vec(0usize..58, $l)) {
                     let alphabet = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
                     let text: [u8; $l] = core::array::from_fn(|i| alphabet[input[i]]);
-                    let decoded = ct::$dec(&text);
+                    let decoded = ct().decode::<$n>(&text).padded();
                     let bytes = bs58::decode(text).into_vec().unwrap();
                     let significant = &bytes[bytes.iter().take_while(|&&b| b == 0).count()..];
                     prop_assert_eq!(bool::from(decoded.is_some()), significant.len() <= $n);
                     if significant.len() <= $n {
-                        prop_assert_eq!(ct::$enc(&decoded.unwrap()), text);
+                        prop_assert_eq!(ct().encode(&decoded.unwrap()).padded(), text);
                     }
                 }
 
@@ -96,30 +117,25 @@ macro_rules! cases {
                         out[$n - significant.len()..].copy_from_slice(significant);
                         Some(out)
                     });
-                    prop_assert_eq!(ct::$dec(&input).into_option(), expected);
+                    prop_assert_eq!(ct().decode::<$n>(&input).padded().into_option(), expected);
                 }
             }
         }
     };
 }
 
-cases!(
-    size32,
-    32,
-    44,
-    encode_32,
-    decode_32,
-    encode_32_canonical,
-    decode_32_padded,
-    decode_32_canonical
-);
-cases!(
-    size64,
-    64,
-    88,
-    encode_64,
-    decode_64,
-    encode_64_canonical,
-    decode_64_padded,
-    decode_64_canonical
-);
+cases!(size32, 32, 44);
+cases!(size64, 64, 88);
+
+#[cfg(feature = "check")]
+#[test]
+fn rejects_checked_configurations() {
+    let base = Base58::bitcoin();
+    for config in [
+        base.with_check(),
+        base.with_check_version(0),
+        base.with_check_version(255),
+    ] {
+        assert_eq!(config.constant_time().unwrap_err(), ct::UnsupportedCheck);
+    }
+}

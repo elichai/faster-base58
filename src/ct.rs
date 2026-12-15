@@ -1,7 +1,8 @@
 //! Experimental fixed-work conversions for 32- and 64-byte values.
 //!
 //! Enable the `constant-time` feature to use this module. It requires neither
-//! `std` nor `alloc`. All functions use the same Bitcoin alphabet as
+//! `std` nor `alloc`. Start with [`crate::Base58::constant_time`].
+//! All conversions use the same Bitcoin alphabet as
 //! [`Base58::bitcoin()`](crate::Base58::bitcoin), without a version or checksum.
 //!
 //! # Which representation should I use?
@@ -10,32 +11,33 @@
 //! It emits one `1` per leading zero byte, then the Base58 digits of the
 //! remaining value. The encoded length varies with the input.
 //!
-//! [`encode_32`] and [`encode_64`] interpret the bytes as an unsigned big-endian
-//! integer and pad its digits on the left with `1` to exactly 44 or 88 ASCII
+//! `ct.encode(&bytes).padded()` interprets the bytes as an unsigned big-endian
+//! integer and pads its digits on the left with `1` to exactly 44 or 88 ASCII
 //! bytes, respectively. The field width determines the decoded byte count.
 //! An ordinary decoder counts *every* leading `1` as a zero byte, so sending
 //! the entire field can add zero bytes to the result.
 //!
-//! To send ordinary Base58, use [`encode_32_canonical`] or [`encode_64_canonical`].
+//! To send ordinary Base58, use `ct.encode(&bytes).canonical()`.
 //! [`Canonical::padded`] gives the full numeric field. [`Canonical::expose_bytes`]
 //! gives just the canonical suffix, including the `1`s that represent actual
 //! leading zero bytes. Use it only when the length may be revealed.
 //!
 //! # Decoding
 //!
-//! All decoders require Bitcoin Base58 characters and a value that fits in
-//! 256 or 512 bits, respectively. They return 32 or 64 big-endian bytes,
+//! Choose `N = 32` or `N = 64`. All decoders require Bitcoin Base58 characters
+//! and a value that fits in 256 or 512 bits, respectively.
+//! They return 32 or 64 big-endian bytes,
 //! including any leading zeros.
 //!
-//! * [`decode_32`] and [`decode_64`] take arrays of exactly 44 or 88 ASCII bytes.
+//! * `ct.decode::<N>(text).padded()` requires fields of exactly 44 or 88 ASCII bytes.
 //!   Leading `1`s contribute zero to the number. These functions do not check
 //!   whether the full field is a canonical encoding of the returned bytes.
-//! * [`decode_32_canonical`] and [`decode_64_canonical`] accept ordinary Base58
+//! * `ct.decode::<N>(text).canonical()` accepts ordinary Base58
 //!   slices, including shorter strings. The input must be 32–44 or 64–88
 //!   characters **and** decode to exactly 32 or 64 bytes under ordinary rules.
 //!   Adding or removing a leading `1` changes that byte count.
-//! * [`decode_32_padded`] and [`decode_64_padded`] take the full numeric array
-//!   and a claimed canonical length. They check that length against the
+//! * `ct.decode::<N>(text).padded_canonical(len)` takes a full field
+//!   and a claimed canonical length. It checks that length against the
 //!   number of significant digits plus the decoded leading zero bytes.
 //!
 //! The [ordinary decoder](crate::Base58::decode) reports [`crate::Error`] on
@@ -50,23 +52,24 @@
 //! The lengths and validity in this example are public.
 //!
 //! ```
-//! use faster_base58::{Base58, ct};
+//! use faster_base58::Base58;
 //!
 //! let ordinary = Base58::bitcoin();
+//! let ct = ordinary.constant_time().unwrap();
 //! let bytes = [0u8; 32];
-//! let field = ct::encode_32(&bytes);
+//! let field = ct.encode(&bytes).padded();
 //! assert_eq!(field, [b'1'; 44]);
-//! assert_eq!(ct::decode_32(&field).into_option(), Some(bytes));
+//! assert_eq!(ct.decode::<32>(&field).padded().into_option(), Some(bytes));
 //! assert_eq!(ordinary.decode(field).into_array::<44>()?, [0; 44]);
 //!
 //! let mut buf = [0; 44];
 //! let text = ordinary.encode(bytes).onto(&mut buf)?;
 //! assert_eq!(text.as_bytes(), &[b'1'; 32]);
-//! assert_eq!(ct::decode_32_canonical(text.as_bytes()).into_option(), Some(bytes));
-//! assert!(ct::decode_32_canonical(&field).into_option().is_none());
-//! assert_eq!(ct::decode_32_padded(&field, 32).into_option(), Some(bytes));
+//! assert_eq!(ct.decode::<32>(text.as_bytes()).canonical().into_option(), Some(bytes));
+//! assert!(ct.decode::<32>(&field).canonical().into_option().is_none());
+//! assert_eq!(ct.decode::<32>(&field).padded_canonical(32).into_option(), Some(bytes));
 //!
-//! let canonical = ct::encode_32_canonical(&bytes);
+//! let canonical = ct.encode(&bytes).canonical();
 //! assert_eq!(ordinary.decode(canonical.expose_bytes()).into_array::<32>()?, bytes);
 //! # Ok::<(), faster_base58::Error>(())
 //! ```
@@ -74,7 +77,7 @@
 //! # Timing scope
 //!
 //! The selected width, CPU capabilities and input slice lengths are public.
-//! Canonical slice decoders can reject an out-of-range length immediately.
+//! Slice decoders can reject an out-of-range length immediately.
 //! For a given width, CPU and slice length, the conversion aims to keep
 //! control flow and memory addresses independent of the payload, validity
 //! and claimed or computed canonical length. Use the padded interface when
@@ -92,33 +95,53 @@ pub use ctutils::{Choice, CtOption};
 
 use crate::encode::matrix::fixed;
 
-/// Encode 32 big-endian bytes as exactly 44 numeric Base58 characters.
-#[must_use]
-pub fn encode_32(input: &[u8; 32]) -> [u8; 44] {
-    fixed::encode_ct_32(input)
+/// `Base58Check` framing is unsupported by the fixed-work kernels.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct UnsupportedCheck;
+
+impl core::fmt::Display for UnsupportedCheck {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("constant-time Base58 does not support checksums or versions")
+    }
 }
 
-/// Encode 64 big-endian bytes as exactly 88 numeric Base58 characters.
-#[must_use]
-pub fn encode_64(input: &[u8; 64]) -> [u8; 88] {
-    fixed::encode_ct_64(input)
+impl core::error::Error for UnsupportedCheck {}
+
+/// Reusable configuration from [`Base58::constant_time`](crate::Base58::constant_time).
+#[derive(Clone, Copy, Debug)]
+pub struct ConstantTime(());
+
+impl ConstantTime {
+    pub(crate) const fn bitcoin() -> Self {
+        Self(())
+    }
+
+    /// Borrow 32 or 64 bytes. Finish with `.padded()` or `.canonical()`.
+    ///
+    /// ```compile_fail
+    /// let ct = faster_base58::Base58::bitcoin().constant_time().unwrap();
+    /// ct.encode(&[0; 31]).padded();
+    /// ```
+    #[inline]
+    pub const fn encode<const N: usize>(self, input: &[u8; N]) -> EncodeInput<'_, N> {
+        EncodeInput(input)
+    }
+
+    /// Select the decoded byte count (`32` or `64`). The slice length is public.
+    /// Finish with `.padded()`, `.canonical()` or `.padded_canonical(len)`.
+    #[inline]
+    pub const fn decode<const N: usize>(self, input: &[u8]) -> DecodeInput<'_, N> {
+        DecodeInput(input)
+    }
 }
 
-/// Decode exactly 44 numeric Base58 characters. Invalid bytes or a value
-/// >= 2^256 give a false validity flag, after processing all input bytes.
+/// A borrowed payload. Only the supported widths have terminal methods.
 #[must_use]
-pub fn decode_32(input: &[u8; 44]) -> CtOption<[u8; 32]> {
-    let (bytes, valid) = decode::<32, 4>(input);
-    CtOption::new(bytes, valid)
-}
+pub struct EncodeInput<'a, const N: usize>(&'a [u8; N]);
 
-/// Decode exactly 88 numeric Base58 characters. Invalid bytes or a value
-/// >= 2^512 give a false validity flag, after processing all input bytes.
+/// Borrowed text with a requested output width of `N` bytes.
 #[must_use]
-pub fn decode_64(input: &[u8; 88]) -> CtOption<[u8; 64]> {
-    let (bytes, valid) = decode::<64, 8>(input);
-    CtOption::new(bytes, valid)
-}
+pub struct DecodeInput<'a, const N: usize>(&'a [u8]);
 
 #[cfg(any(
     test,
@@ -369,71 +392,78 @@ impl<const L: usize> Canonical<L> {
     }
 }
 
-/// Compute canonical Bitcoin Base58 in fixed-size, right-aligned storage.
-#[must_use]
-pub fn encode_32_canonical(input: &[u8; 32]) -> Canonical<44> {
-    let padded = encode_32(input);
-    Canonical {
-        len: canonical_len(input, &padded),
-        padded,
-    }
+// Keep the byte, character and limb counts together. Each terminal calls
+// the fixed kernel directly, without the ordinary variable-length selector.
+macro_rules! width {
+    ($n:literal, $l:literal, $words:literal, $encode:ident) => {
+        impl EncodeInput<'_, $n> {
+            /// Encode the integer, left-padded with `1` to the full field width.
+            #[must_use]
+            pub fn padded(self) -> [u8; $l] {
+                fixed::$encode(self.0)
+            }
+
+            /// Compute ordinary Base58 while keeping its length private.
+            #[must_use]
+            pub fn canonical(self) -> Canonical<$l> {
+                let input = self.0;
+                let padded = self.padded();
+                Canonical {
+                    len: canonical_len(input, &padded),
+                    padded,
+                }
+            }
+        }
+
+        impl DecodeInput<'_, $n> {
+            /// Decode a full numeric field. Reject wrong width, invalid bytes
+            /// and overflow. Extra leading ones are numeric padding.
+            #[must_use]
+            #[inline]
+            pub fn padded(self) -> CtOption<[u8; $n]> {
+                // Keep one copy of the fixed kernel across calling crates.
+                fn numeric(field: &[u8; $l]) -> CtOption<[u8; $n]> {
+                    let (bytes, valid) = decode::<$n, $words>(field);
+                    CtOption::new(bytes, valid)
+                }
+                match self.0.try_into() {
+                    Ok(field) => numeric(field),
+                    Err(_) => CtOption::new([0; $n], Choice::FALSE),
+                }
+            }
+
+            /// Decode a full field and validate its claimed canonical length.
+            /// The length may be secret and is used only in a masked comparison.
+            #[must_use]
+            pub fn padded_canonical(self, len: u8) -> CtOption<[u8; $n]> {
+                if self.0.len() != $l {
+                    return CtOption::new([0; $n], Choice::FALSE);
+                }
+                // CtOption::filter always evaluates the predicate and ANDs its
+                // Choice into validity. Reuse the numeric kernel even on error.
+                let field = self.0;
+                self.padded()
+                    .filter(|bytes| Choice::from_u8_eq(len, canonical_len(bytes, field)))
+            }
+
+            /// Decode ordinary Base58 of public length. Require exactly the
+            /// requested number of decoded bytes, counting leading zero bytes.
+            #[must_use]
+            pub fn canonical(self) -> CtOption<[u8; $n]> {
+                let len = self.0.len();
+                if !($n..=$l).contains(&len) {
+                    return CtOption::new([0; $n], Choice::FALSE);
+                }
+                let mut padded = [b'1'; $l];
+                padded[$l - len..].copy_from_slice(self.0);
+                DecodeInput::<$n>(&padded).padded_canonical(len as u8)
+            }
+        }
+    };
 }
 
-/// Compute canonical Bitcoin Base58 in fixed-size, right-aligned storage.
-#[must_use]
-pub fn encode_64_canonical(input: &[u8; 64]) -> Canonical<88> {
-    let padded = encode_64(input);
-    Canonical {
-        len: canonical_len(input, &padded),
-        padded,
-    }
-}
-
-/// Validate a 44-character numeric encoding and its claimed canonical length.
-/// The length is used only in a constant-time equality test.
-#[must_use]
-pub fn decode_32_padded(input: &[u8; 44], len: u8) -> CtOption<[u8; 32]> {
-    let (bytes, valid) = decode::<32, 4>(input);
-    CtOption::new(
-        bytes,
-        valid & Choice::from_u8_eq(len, canonical_len(&bytes, input)),
-    )
-}
-
-/// Validate an 88-character numeric encoding and its claimed canonical length.
-#[must_use]
-pub fn decode_64_padded(input: &[u8; 88], len: u8) -> CtOption<[u8; 64]> {
-    let (bytes, valid) = decode::<64, 8>(input);
-    CtOption::new(
-        bytes,
-        valid & Choice::from_u8_eq(len, canonical_len(&bytes, input)),
-    )
-}
-
-/// Decode ordinary canonical Bitcoin Base58 into 32 bytes.
-/// The input length is public; the contents are processed with fixed work
-/// for that length. Rejects noncanonical encodings and wrong decoded sizes.
-#[must_use]
-pub fn decode_32_canonical(input: &[u8]) -> CtOption<[u8; 32]> {
-    if !(32..=44).contains(&input.len()) {
-        return CtOption::new([0; 32], Choice::FALSE);
-    }
-    let mut padded = [b'1'; 44];
-    padded[44 - input.len()..].copy_from_slice(input);
-    decode_32_padded(&padded, input.len() as u8)
-}
-
-/// Decode ordinary canonical Bitcoin Base58 into 64 bytes.
-/// As with [`decode_32_canonical`], the input length is public.
-#[must_use]
-pub fn decode_64_canonical(input: &[u8]) -> CtOption<[u8; 64]> {
-    if !(64..=88).contains(&input.len()) {
-        return CtOption::new([0; 64], Choice::FALSE);
-    }
-    let mut padded = [b'1'; 88];
-    padded[88 - input.len()..].copy_from_slice(input);
-    decode_64_padded(&padded, input.len() as u8)
-}
+width!(32, 44, 4, encode_ct_32);
+width!(64, 88, 8, encode_ct_64);
 
 #[cfg(test)]
 mod tests {
@@ -554,7 +584,7 @@ mod tests {
             let canonical = bs58::encode(x).into_vec();
             let mut expected = [b'1'; 88];
             expected[88 - canonical.len()..].copy_from_slice(&canonical);
-            assert_eq!(encode_64(&x), expected);
+            assert_eq!(fixed::encode_ct_64(&x), expected);
         }
     }
 }

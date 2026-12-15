@@ -1,31 +1,35 @@
 //! Smoke timing harness, not a substitute for dudect or physical target audit.
 //! Run release on an isolated core; samples per class are configurable.
-use faster_base58::ct;
+use faster_base58::{Base58, ct};
 use std::hint::black_box;
 use std::time::Instant;
+
+fn ct() -> ct::ConstantTime {
+    Base58::bitcoin().constant_time().unwrap()
+}
 
 #[unsafe(no_mangle)]
 #[inline(never)]
 pub fn audit_encode_32(input: &[u8; 32]) -> [u8; 44] {
-    ct::encode_32(input)
+    ct().encode(input).padded()
 }
 
 #[unsafe(no_mangle)]
 #[inline(never)]
 pub fn audit_encode_64(input: &[u8; 64]) -> [u8; 88] {
-    ct::encode_64(input)
+    ct().encode(input).padded()
 }
 
 #[unsafe(no_mangle)]
 #[inline(never)]
 pub fn audit_decode_32(input: &[u8; 44]) -> ct::CtOption<[u8; 32]> {
-    ct::decode_32(input)
+    ct().decode::<32>(input).padded()
 }
 
 #[unsafe(no_mangle)]
 #[inline(never)]
 pub fn audit_decode_64(input: &[u8; 88]) -> ct::CtOption<[u8; 64]> {
-    ct::decode_64(input)
+    ct().decode::<64>(input).padded()
 }
 
 #[derive(Clone, Copy, Default)]
@@ -119,7 +123,7 @@ fn main() {
         "decode32 invalid first/last",
         pairs,
         |s| {
-            let mut a = ct::encode_32(&random(s));
+            let mut a = ct().encode(&random::<32>(s)).padded();
             let mut b = a;
             a[0] = b'0';
             b[43] = b'0';
@@ -130,20 +134,20 @@ fn main() {
     measure(
         "decode32 valid/overflow",
         pairs,
-        |s| [ct::encode_32(&random(s)), [b'z'; 44]],
+        |s| [ct().encode(&random::<32>(s)).padded(), [b'z'; 44]],
         audit_decode_32,
     );
     measure(
         "decode64 valid/overflow",
         pairs,
-        |s| [ct::encode_64(&random(s)), [b'z'; 88]],
+        |s| [ct().encode(&random::<64>(s)).padded(), [b'z'; 88]],
         audit_decode_64,
     );
     measure(
         "decode32 valid/invalid",
         pairs,
         |s| {
-            let a = ct::encode_32(&random(s));
+            let a = ct().encode(&random::<32>(s)).padded();
             let mut b = a;
             b[0] = b'0';
             [a, b]
@@ -154,7 +158,7 @@ fn main() {
         "decode64 invalid first/last",
         pairs,
         |s| {
-            let mut a = ct::encode_64(&random(s));
+            let mut a = ct().encode(&random::<64>(s)).padded();
             let mut b = a;
             a[0] = b'0';
             b[87] = b'0';

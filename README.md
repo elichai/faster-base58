@@ -253,7 +253,10 @@ Licensed under [MIT](LICENSE-MIT) OR [Apache-2.0](LICENSE-APACHE), at your optio
 
 ### Experimental constant-time fixed-size API
 
-Enable `constant-time` to use `faster_base58::ct` with 32- and 64-byte values.
+Enable `constant-time` and call `Base58::bitcoin().constant_time()?` for 32- and
+64-byte values. Checked configurations return `ct::UnsupportedCheck`. Use
+`ct.encode(&bytes).padded()` and `ct.decode::<32>(&field).padded()` for a
+32-byte payload. Choose `.canonical()` on both sides for ordinary text.
 The numeric representation is exactly 44 or 88 ASCII bytes; it is not ordinary
 Bitcoin Base58 when additional leading ones are present. Canonical wrappers
 provide explicit length declassification. Decoders return `ctutils::CtOption`.
