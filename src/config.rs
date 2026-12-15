@@ -38,26 +38,28 @@ impl Base58 {
     /// Selects [fixed-work conversion](crate::ct) for 32 or 64 bytes.
     /// The configuration is public.
     ///
-    /// # Errors
-    /// Returns [`crate::ct::UnsupportedCheck`]
-    /// for any checksum or version setting, before accepting input.
+    /// # Panics
+    /// Panics if a checksum or version is configured. The fixed-work kernels
+    /// currently support only plain Bitcoin Base58. Invalid payloads are
+    /// reported by the decoder through [`crate::ct::CtOption`].
     ///
     /// ```
     /// use faster_base58::Base58;
-    /// let ct = Base58::bitcoin().constant_time().unwrap();
+    /// let ct = Base58::bitcoin().constant_time();
     /// let field = ct.encode(&[42; 64]).padded();
     /// assert_eq!(field.len(), 88);
     /// assert_eq!(ct.decode::<64>(&field).padded().into_option(), Some([42; 64]));
     /// ```
     #[cfg(feature = "constant-time")]
     #[inline]
-    pub const fn constant_time(
-        self,
-    ) -> Result<crate::ct::ConstantTime, crate::ct::UnsupportedCheck> {
+    #[track_caller]
+    pub const fn constant_time(self) -> crate::ct::ConstantTime {
         match self.check {
-            Check::None => Ok(crate::ct::ConstantTime::bitcoin()),
+            Check::None => crate::ct::ConstantTime::bitcoin(),
             #[cfg(feature = "check")]
-            Check::Base58Check(_) => Err(crate::ct::UnsupportedCheck),
+            Check::Base58Check(_) => {
+                panic!("constant-time Base58 does not support checksums or versions")
+            }
         }
     }
 

@@ -5,7 +5,7 @@ use std::hint::black_box;
 use std::time::Instant;
 
 fn ct() -> ct::ConstantTime {
-    Base58::bitcoin().constant_time().unwrap()
+    Base58::bitcoin().constant_time()
 }
 
 #[unsafe(no_mangle)]

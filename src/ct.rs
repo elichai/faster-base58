@@ -55,7 +55,7 @@
 //! use faster_base58::Base58;
 //!
 //! let ordinary = Base58::bitcoin();
-//! let ct = ordinary.constant_time().unwrap();
+//! let ct = ordinary.constant_time();
 //! let bytes = [0u8; 32];
 //! let field = ct.encode(&bytes).padded();
 //! assert_eq!(field, [b'1'; 44]);
@@ -95,20 +95,9 @@ pub use ctutils::{Choice, CtOption};
 
 use crate::encode::matrix::fixed;
 
-/// `Base58Check` framing is unsupported by the fixed-work kernels.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct UnsupportedCheck;
-
-impl core::fmt::Display for UnsupportedCheck {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str("constant-time Base58 does not support checksums or versions")
-    }
-}
-
-impl core::error::Error for UnsupportedCheck {}
-
 /// Reusable configuration from [`Base58::constant_time`](crate::Base58::constant_time).
 #[derive(Clone, Copy, Debug)]
+#[must_use]
 pub struct ConstantTime(());
 
 impl ConstantTime {
@@ -119,7 +108,7 @@ impl ConstantTime {
     /// Borrow 32 or 64 bytes. Finish with `.padded()` or `.canonical()`.
     ///
     /// ```compile_fail
-    /// let ct = faster_base58::Base58::bitcoin().constant_time().unwrap();
+    /// let ct = faster_base58::Base58::bitcoin().constant_time();
     /// ct.encode(&[0; 31]).padded();
     /// ```
     #[inline]

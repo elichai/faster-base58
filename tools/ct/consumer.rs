@@ -3,7 +3,7 @@ use core::hint::black_box;
 use faster_base58::{Base58, ct};
 
 fn ct() -> ct::ConstantTime {
-    Base58::bitcoin().constant_time().unwrap()
+    Base58::bitcoin().constant_time()
 }
 
 macro_rules! probe {

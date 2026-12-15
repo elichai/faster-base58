@@ -6,7 +6,7 @@ use libfuzzer_sys::fuzz_target;
 mod isa;
 
 fn ct() -> ct::ConstantTime {
-    Base58::bitcoin().constant_time().unwrap()
+    Base58::bitcoin().constant_time()
 }
 
 macro_rules! check {

@@ -4,7 +4,7 @@ use faster_base58::{Base58, ct};
 use proptest::prelude::*;
 
 fn ct() -> ct::ConstantTime {
-    Base58::bitcoin().constant_time().unwrap()
+    Base58::bitcoin().constant_time()
 }
 
 macro_rules! cases {
@@ -127,15 +127,27 @@ macro_rules! cases {
 cases!(size32, 32, 44);
 cases!(size64, 64, 88);
 
+#[test]
+fn plain_builder_is_const_and_rejects_invalid_text_without_panicking() {
+    const CT: ct::ConstantTime = Base58::bitcoin().constant_time();
+    let field = CT.encode(&[0; 32]).padded();
+    assert_eq!(
+        CT.decode::<32>(&field).padded().into_option(),
+        Some([0; 32])
+    );
+    assert!(bool::from(CT.decode::<32>(&[b'0'; 44]).padded().is_none()));
+}
+
 #[cfg(feature = "check")]
 #[test]
-fn rejects_checked_configurations() {
-    let base = Base58::bitcoin();
-    for config in [
-        base.with_check(),
-        base.with_check_version(0),
-        base.with_check_version(255),
-    ] {
-        assert_eq!(config.constant_time().unwrap_err(), ct::UnsupportedCheck);
-    }
+#[should_panic(expected = "constant-time Base58 does not support checksums or versions")]
+fn checksum_panics_at_construction() {
+    let _ = Base58::bitcoin().with_check().constant_time();
+}
+
+#[cfg(feature = "check")]
+#[test]
+#[should_panic(expected = "constant-time Base58 does not support checksums or versions")]
+fn version_panics_at_construction() {
+    let _ = Base58::bitcoin().with_check_version(0).constant_time();
 }
