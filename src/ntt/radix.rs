@@ -945,6 +945,33 @@ impl RadixCarryBench {
         }
     }
 
+    /// Capture a real inverse transform before the destructive Garner pass.
+    pub fn prepare_finish(&mut self, a: &[u32], b: &[u32]) -> &[i32] {
+        assert_eq!(a.len() + b.len(), self.len);
+        let mut ar = Arithmetic {
+            kernels: self.kernels,
+            tw: &self.tables.tw,
+            residues: &mut self.residues,
+            tmp: &mut self.tmp,
+        };
+        let width = ar.ntt_transform(a, b, false, self.len, None);
+        &self.residues[..3 * width]
+    }
+
+    /// Consume a fresh copy of `prepare_finish`'s three residue planes.
+    pub fn finish_only<const CT: bool>(&mut self, residues: &mut [i32], out: &mut [u32]) {
+        assert_eq!(out.len(), self.len);
+        assert_eq!(residues.len(), self.residues.len());
+        let width = residues.len() / 3;
+        Arithmetic {
+            kernels: self.kernels,
+            tw: &self.tables.tw,
+            residues,
+            tmp: &mut self.tmp,
+        }
+        .ntt_finish_policy(width, out, 0, CT);
+    }
+
     /// Multiply untrimmed base-58^5 operands. All digits must be below BASE;
     /// `out.len()` must equal `a.len()+b.len()`. This is a benchmark hook, not
     /// an audited constant-time API.

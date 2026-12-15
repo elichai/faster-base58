@@ -764,6 +764,17 @@ impl WrappedCarryBench {
         }
     }
 
+    /// Replay just CRT reconstruction and end-around carry. Call run first.
+    /// The three Garner planes survive `carry_wrapped` unchanged. Use the same
+    /// aligned view as `wrapped_policy`, including its two folding buffers.
+    pub fn carry_only<const CT: bool>(&self, out: &mut [u64]) {
+        assert_eq!(out.len(), self.len);
+        let n = 2 * self.len;
+        let (r1, rest) = as_i32_ref(&self.scratch[n..]).split_at(n);
+        let (r2, rest) = rest.split_at(n);
+        crt::carry_wrapped(out, [r1, r2, &rest[..n]], CT);
+    }
+
     /// Compare the current and fixed-work folding/end-around-carry policies.
     pub fn run<const CT: bool>(&mut self, out: &mut [u64], a: &[u64], b: &[u64]) {
         assert_eq!(out.len(), self.len);
