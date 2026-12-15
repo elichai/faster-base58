@@ -1,4 +1,4 @@
-//! `x86_64` kernels, picked at run time: AVX2 parsing, AVX2 or SSE4.1 panels. Same
+//! `x86_64` kernels, picked at run time: AVX2 or opt-in VBMI parsing, AVX2 or SSE4.1 panels. Same
 //! contracts as `portable.rs`.
 
 use core::arch::x86_64::*;
@@ -22,7 +22,10 @@ const OFF: [u8; 16] = [0, 0, 0, 49, 56, 58, 64, 65, 0, 0, 0, 0, 0, 0, 0, 0];
 /// See `portable::parse`. With AVX2 it writes all `8 * digits.len().div_ceil(32)` groups.
 pub(super) fn parse(digits: &[u8], groups: &mut [u32]) -> bool {
     assert!(groups.len() >= 8 * digits.len().div_ceil(32));
-    if crate::cpu::avx2() {
+    if cfg!(vbmi_decode) && crate::cpu::vbmi() {
+        // SAFETY: the existing VBMI check includes AVX-512F and BW.
+        unsafe { crate::parse_vbmi::parse(digits, groups) }
+    } else if crate::cpu::avx2() {
         // SAFETY: the CPU has AVX2.
         unsafe { parse_avx2(digits, groups) }
     } else {
@@ -182,6 +185,43 @@ mod tests {
             assert_eq!(a, b, "{s:?}");
         }
         ok
+    }
+
+    #[test]
+    fn vbmi_matches_portable() {
+        if !crate::cpu::vbmi() {
+            eprintln!("no AVX-512 VBMI on this CPU");
+            return;
+        }
+        let check = |s: &[u8]| {
+            let len = 8 * s.len().div_ceil(32);
+            let mut expected = vec![0; len];
+            let mut out = vec![u32::MAX; len + 2];
+            let ok = portable::parse(s, &mut expected);
+            // SAFETY: VBMI, BW and F were detected above.
+            let got = unsafe { crate::parse_vbmi::parse(s, &mut out[1..=len]) };
+            assert_eq!(got, ok);
+            assert_eq!((out[0], out[len + 1]), (u32::MAX, u32::MAX));
+            if ok {
+                assert_eq!(&out[1..=len], &expected);
+            }
+        };
+        let mut rng = Xoshiro256PlusPlus::seed_from_u64(58);
+        for n in [
+            0, 1, 31, 32, 33, 40, 44, 63, 64, 65, 88, 96, 97, 127, 128, 129,
+        ] {
+            check(random_string(&mut rng, n).as_bytes());
+        }
+        for c in 0..=255u8 {
+            let mut text = [b'z'; 88];
+            // Exercise both the masked store and the full block. High-bit
+            // aliases of valid ASCII must still fail.
+            for i in [0, 23, 24, 87] {
+                text[i] = c;
+                check(&text);
+                text[i] = b'z';
+            }
+        }
     }
 
     #[test]
