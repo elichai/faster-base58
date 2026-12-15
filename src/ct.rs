@@ -191,14 +191,17 @@ fn scalar(input: &[u8], limbs: &mut [u64]) -> Choice {
 ))]
 #[inline(always)]
 fn grouped(input: &[u8], limbs: &mut [u64]) -> Choice {
-    // Each parser writes complete blocks, including a left-padded tail.
-    // Up to 88 bytes need at most 24 groups for both block sizes.
+    // Each parser writes complete panels, including a left-padded tail.
+    // Up to 88 bytes need at most 24 groups across all backends.
     if input.len() > 88 {
         return scalar(input, limbs);
     }
     let mut groups = [0u32; 24];
     #[cfg(target_arch = "x86_64")]
-    let ok = if crate::cpu::avx2() {
+    let ok = if cfg!(vbmi_decode) && crate::cpu::vbmi() {
+        // SAFETY: the existing VBMI check includes AVX-512F and BW.
+        unsafe { crate::parse_vbmi::parse(input, &mut groups) }
+    } else if crate::cpu::avx2() {
         // SAFETY: AVX2 was detected above.
         unsafe { crate::parse_x86::parse_avx2(input, &mut groups) }
     } else if crate::cpu::sse41() {
