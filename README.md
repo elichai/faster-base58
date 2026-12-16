@@ -250,3 +250,15 @@ Implementation influences, algorithm references and upstream licenses are listed
 in [REFERENCES.md](REFERENCES.md).
 
 Licensed under [MIT](LICENSE-MIT) OR [Apache-2.0](LICENSE-APACHE), at your option.
+
+### Experimental constant-time fixed-size API
+
+Enable `constant-time` and call `Base58::bitcoin().constant_time()` for 32- and
+64-byte values. Calling it with a checksum or version configured panics. Use
+`ct.encode(&bytes).padded()` and `ct.decode::<32>(&field).padded()` for a
+32-byte payload. Choose `.canonical()` on both sides for ordinary text.
+The numeric representation is exactly 44 or 88 ASCII bytes; it is not ordinary
+Bitcoin Base58 when additional leading ones are present. Canonical wrappers
+provide explicit length declassification. Decoders return `ctutils::CtOption`.
+The feature does not require `alloc` or `std`. See [the security and verification
+notes](docs/constant-time.md); this is not yet an audited constant-time guarantee.

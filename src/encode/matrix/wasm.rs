@@ -31,6 +31,15 @@ pub(crate) fn encode_fixed_64(x: &[u8; 64], output: &mut [u8]) -> Result<usize, 
     })
 }
 
+#[cfg(feature = "constant-time")]
+pub(super) fn encode_ct_64(x: &[u8; 64]) -> [u8; 88] {
+    let t = cols(x, &fixed::TABLE_64);
+    let c = fixed::carry_ct::<24, 22, 4>(&t);
+    let mut out = [[0; 4]; 24];
+    column_digits(&c, &mut out);
+    out.as_flattened()[8..].try_into().unwrap()
+}
+
 /// Serial carry fallback, kept cold and out of line.
 #[cold]
 #[inline(never)]

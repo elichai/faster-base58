@@ -5,6 +5,15 @@ Miri and Kani. They do not prove arbitrary-length conversion or every SIMD
 instruction. See [DESIGN.md](DESIGN.md) for the implementation and [CI.md](CI.md)
 for CI jobs and local commands.
 
+## Optional x86 VBMI parsing
+
+The x86 Miri kernel suite runs `matrix::x86::tests::vbmi_matches_portable`
+with AVX-512 enabled. It compares validation and radix groups with the
+portable parser and checks guard words around the destination, including
+partial heads. Run the ordinary matrix tests with `RUSTFLAGS="--cfg vbmi_decode"`
+to exercise dispatch on capable hardware. The direct kernel test skips
+on unsupported CPUs. Interpreter results establish no native timing bound.
+
 ## Recorded check scope
 
 [CI](.github/workflows/verification.yml) is the record for each commit; a passing
@@ -158,6 +167,10 @@ processes, so those tests are skipped, and `should_panic` tests are ignored ther
 because Wasm panics abort. [CI.md](CI.md#test-jobs) gives the local commands.
 
 ## Fuzzing and sanitizers
+
+The [CT differential targets](fuzz/README.md#constant-time-api) use bs58
+as a numeric and canonical oracle. Their ISA smoke replays test correctness
+only. Secret-dependent timing needs separate analysis.
 
 The [two general differential targets](fuzz/README.md) compare all backend
 wrappers and both allocation policies: values, capacities, suffixes, canaries, owned
@@ -372,3 +385,18 @@ not refresh a prior result. For performance and memory work, use the separate
    using [the measurement guide](docs/performance.md).
 6. Resolve any confirmed source-adaptation notice obligations described in
    [REFERENCES.md](REFERENCES.md), and make an explicit release decision after CI.
+
+### Experimental fixed-width conversions
+
+See [the timing contract](docs/constant-time.md). Run the integration tests with
+`--no-default-features --features constant-time --test constant_time` and the
+unit tests with `--features constant-time --lib ct_` for forced x86 backends
+where supported. The Kani harness `ct_column_bounds` (enable `constant-time`)
+checks the column and boundary bounds, without modelling code generation.
+
+The fixed-width decoder tests all 256 values in each packed lane and
+compare portable and dispatched accumulation across partial blocks.
+The SSE4.1 test forces its parser after feature detection and checks
+every byte at every position around both 16- and 32-byte boundaries.
+The [linked review and taint driver](docs/constant-time.md#linked-checks-and-taint-boundary)
+supplement arithmetic checks and do not establish constant-time behavior.
