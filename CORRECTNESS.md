@@ -79,6 +79,12 @@ assertions are enabled. Public malformed-input tests run in both profiles.
 Radix allocation tests bound allocation requests and peak requested live bytes at
 1/4 MiB and guard both ends of the output. A forced owned-NTT case checks one allocation
 per prime plus the packed conversion arena, without prepared spectra or reallocations.
+
+The [decoder tests](src/ntt/mod.rs) check the ordinary and prepared cutoffs
+independently of the encoder. They compare both multiplier policies with
+Karatsuba at 66,560, 66,561, 80,640 and 80,641 text digits, including maximum
+digits, sparse values and leading ones.
+
 Scratch tests enumerate every plan through the transform limit and retain the
 running workspace maximum, including alignment and recursion requirements.
 The prepared-length envelope also checks exact-sized split and blocked products

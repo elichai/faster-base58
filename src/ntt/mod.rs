@@ -76,6 +76,17 @@ const PREPARED_THRESHOLD: usize = 96;
 const IFMA_THRESHOLD: usize = 3072;
 const IFMA_PREPARED_THRESHOLD: usize = if cfg!(feature = "cache") { 640 } else { 1280 };
 
+/// The decoder's unprepared root power has twice the exponent of its largest
+/// prepared child. With owned tables, switch the root once the child can
+/// amortize setup. Lowering the prepared threshold also builds tables for
+/// smaller inputs that otherwise need only one allocation.
+#[cfg(any(feature = "alloc", test))]
+const IFMA_DECODE_THRESHOLD: usize = if cfg!(feature = "cache") {
+    IFMA_THRESHOLD
+} else {
+    2 * IFMA_PREPARED_THRESHOLD
+};
+
 /// The encoders' divide-and-conquer threshold in bytes and leaf size in chunks, tuned on
 /// an M5 Pro against `encode_batched` in one binary. Smaller leaves were up to 4% faster
 /// from 8 KiB up and 1-2% slower at 4-6 KiB. With NEON and on Wasm the radix route
@@ -132,7 +143,7 @@ pub(crate) fn decode(
     zeros: usize,
     output: &mut [u8],
 ) -> Result<usize, crate::common::DecodeError> {
-    dc::decode_parts::<dc::BestLeaf>(digits, zeros, output, &mut Ntt::new(Kernels::best()))
+    dc::decode_parts::<dc::BestLeaf>(digits, zeros, output, &mut Ntt::for_decode(Kernels::best()))
 }
 
 /// [`crate::dc::decode_value`] with the NTT multiplier of [`decode`].
@@ -142,7 +153,12 @@ pub(crate) fn decode_value(
     zeros: usize,
     capacity: usize,
 ) -> Result<alloc::vec::Vec<u64>, crate::common::DecodeError> {
-    dc::decode_value::<dc::BestLeaf>(digits, zeros, capacity, &mut Ntt::new(Kernels::best()))
+    dc::decode_value::<dc::BestLeaf>(
+        digits,
+        zeros,
+        capacity,
+        &mut Ntt::for_decode(Kernels::best()),
+    )
 }
 
 /// Large encoding with NTT multiplication. NEON, x86 AVX2/AVX-512 and Wasm use a multiplication
@@ -217,7 +233,7 @@ pub(crate) struct Ntt {
     kernels: Kernels,
     /// Largest tables to use: longer products are split. [`MAX_LOG`] except in tests.
     max_log: u32,
-    /// [`THRESHOLD`] and [`PREPARED_THRESHOLD`], or their IFMA values.
+    /// Ordinary and prepared product thresholds for this conversion.
     threshold: usize,
     prepared_threshold: usize,
     /// Table size selected by `prepare`, without building a table yet.
@@ -244,9 +260,18 @@ pub(crate) struct Ntt {
 impl Ntt {
     /// With the thresholds for this CPU and the table policy selected by `cache`.
     pub(crate) fn new(kernels: Kernels) -> Self {
+        Self::with_ifma_threshold(kernels, IFMA_THRESHOLD)
+    }
+
+    #[cfg(any(feature = "alloc", test))]
+    fn for_decode(kernels: Kernels) -> Self {
+        Self::with_ifma_threshold(kernels, IFMA_DECODE_THRESHOLD)
+    }
+
+    fn with_ifma_threshold(kernels: Kernels, ifma_threshold: usize) -> Self {
         let (threshold, prepared_threshold) = match mul::ifma_threshold() {
             0 => (THRESHOLD, PREPARED_THRESHOLD),
-            _ => (IFMA_THRESHOLD, IFMA_PREPARED_THRESHOLD),
+            _ => (ifma_threshold, IFMA_PREPARED_THRESHOLD),
         };
         Ntt {
             #[cfg(all(feature = "cache", any(test, feature = "__internals")))]
@@ -2002,6 +2027,25 @@ mod tests {
         }
     }
 
+    #[test]
+    fn decode_thresholds_keep_power_preparation_and_encoding_independent() {
+        let decode = Ntt::for_decode(Kernels::best());
+        let encode = Ntt::new(Kernels::best());
+        assert_eq!(decode.prepared_threshold, encode.prepared_threshold);
+        if mul::ifma_threshold() == 0 {
+            assert_eq!((decode.threshold, decode.prepared_threshold), (128, 96));
+            assert_eq!(encode.threshold, decode.threshold);
+        } else {
+            assert_eq!(encode.threshold, 3072);
+            let expected = if cfg!(feature = "cache") {
+                (3072, 640)
+            } else {
+                (2560, 1280)
+            };
+            assert_eq!((decode.threshold, decode.prepared_threshold), expected);
+        }
+    }
+
     /// Large inputs, where bs58 is too slow to be the reference; `decode` (Karatsuba)
     /// is checked against bs58 and `decode_batched`. The thresholds of CPUs with and
     /// without the IFMA leaf are both checked on every CPU.
@@ -2016,11 +2060,22 @@ mod tests {
                 decode_ntt_with(s, o, true, THRESHOLD, PREPARED_THRESHOLD)
             }),
             ("IFMA thresholds", |s, o| {
-                decode_ntt_with(s, o, true, IFMA_THRESHOLD, IFMA_PREPARED_THRESHOLD)
+                decode_ntt_with(s, o, true, IFMA_DECODE_THRESHOLD, IFMA_PREPARED_THRESHOLD)
             }),
         ];
         let t = min_digits();
-        for len in [t + 1, 2 * t + 1, 10_000, 40_960, 100_001, 1_000_000] {
+        for len in [
+            t + 1,
+            2 * t + 1,
+            10_000,
+            40_960,
+            66_560,
+            66_561,
+            80_640,
+            80_641,
+            100_001,
+            1_000_000,
+        ] {
             // 58^len - 1 maximises carries.
             let max = "z".repeat(len);
             let min = format!("2{}", "1".repeat(len - 1));

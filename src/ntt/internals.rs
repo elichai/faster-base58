@@ -74,7 +74,7 @@ pub fn decode_ntt_with(
 /// Returns the same invalid-character and insufficient-buffer errors as
 /// [`cached::decode_ntt_cached`].
 pub fn decode_ntt_portable(input: &[u8], output: &mut [u8]) -> Result<usize, Error> {
-    dc::decode_with_leaf::<dc::BestLeaf>(input, output, &mut Ntt::new(Kernels::portable()))
+    dc::decode_with_leaf::<dc::BestLeaf>(input, output, &mut Ntt::for_decode(Kernels::portable()))
 }
 
 /// [`cached::encode_ntt_cached`] with divide and conquer above `threshold` bytes and

@@ -265,6 +265,15 @@ three into one retained owner would keep dead scratch alive. Final coefficient
 counts are reserved once. Provably insufficient buffers are rejected before
 table setup without requiring worst-case output capacity.
 
+On x86-64 with IFMA, the uncached decoder uses transforms when the shorter
+operand reaches 1,280 limbs for a prepared power or 2,560 limbs for an ordinary
+product. The root power has twice the exponent of its largest prepared child.
+At this crossover the root can reuse the child's twiddle tables after its
+prepared spectra have been released. With `cache`, those thresholds are 640
+and 3,072 limbs. The division-tree encoder uses an ordinary threshold of
+3,072 limbs in either configuration. Other CPUs use 96 and 128 limbs for
+prepared and ordinary products.
+
 The divide-and-conquer decoder sizes limb buffers by `full_limbs` rather than chunk
 count. Without prepared powers it packs result, powers and scratch into one arena;
 when prepared powers are used, it packs Phase 1 (half-size child scratch and the
