@@ -90,7 +90,8 @@ is cyclic). Eligible conversions borrow the existing shared three-prime tables u
 `cache`; larger or uncached conversions build owned three-prime tables with
 `Tables::new`. Recursive calls reuse one in-place digit buffer, holding the low child
 in its lower half and the high child in its upper half until the multiply-add consumes
-it. Power digits share one backing vector; lower prepared spectra share another. The
+it. The output digits and power digits share one vector. A separate arena
+holds lower prepared spectra and the transform workspace. The
 top power is transformed in arithmetic scratch when used at the root, so it needs no
 stored spectrum. Seed bytes, power metadata and schoolbook tiles stay on the stack,
 including for sparse, unbalanced products. All owners are dropped on return.
@@ -296,16 +297,22 @@ cover Karatsuba and preserve
 the DC, block and split inequalities.
 These are operand bounds in `u64` limbs, not total conversion memory.
 
-The base-`58^5` radix encoder batches prepared spectra and child workspace in one
-`i32` arena. Each level's `Plan` has nondecreasing `width()` and `max_piece()`,
-so a child or power-building square needs `3 * width + max_piece` elements and
-the root needs `3 * root_width + root_max_piece`. With `S` total spectrum
-elements across levels `0..levels - 1` above `THRESHOLD`, the arena holds
-`max(S + 3 * child_width + child_max_piece, 3 * root_width + root_max_piece)`
-elements. After both root children finish, the stack-held power metadata and its
-spectrum borrows end, and the entire arena serves the root's residues and temporary
-piece buffer. This never increases the arena payload, including small inputs with
-no spectra.
+The base-`58^5` radix encoder puts its result at the start of a `u32` vector
+and its powers in the remaining slots. The seed fits in `power_capacity(unit)`
+digits. Each square at most doubles the length, so a subtree with `i` levels
+needs `power_capacity(unit) << i` result slots, including any untrimmed product.
+Truncating the vector keeps the power storage live through the final write
+to the caller's output.
+
+Let S be the total number of prepared spectrum elements, C the largest child
+plan width, R the root width and M the root's largest piece. The `i32` arena
+holds `max(S + 3*C, 3*R + M)` elements. Squares and products with prepared
+powers need only three residue arrays. Each child that uses transforms has
+a prepared power because the high operand is at most as long as that power.
+For a prepared width P, a shorter incompatible plan of width W transforms the
+power again only when `2*P >= 3*W`. The remaining `3*(P - W)` slots then cover
+even a full W-element piece. After both children finish, the unprepared root
+can reuse the entire arena.
 
 | Retained with `cache` | Heap payload capacities | Static headers, 64-bit layout |
 | --- | ---: | ---: |
