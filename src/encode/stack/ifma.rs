@@ -1,4 +1,4 @@
-//! AVX-512 IFMA operations on base-58^4 columns of the stack encoder.
+//! AVX-512F and IFMA operations on base-58^4 columns of the stack encoder.
 
 use super::{BASE, CHUNK_DIGITS, KARATSUBA_THRESHOLD};
 use crate::common::ALPHABET;
@@ -6,67 +6,82 @@ use core::arch::x86_64::*;
 
 const SCALE: u64 = 1 << 52;
 
-/// Schoolbook convolution in a sliding window of W vectors. Even after two
-/// Karatsuba sums the low 52 bits contain the entire product. IFMA adds that
-/// product to a full-width accumulator, so the sum can exceed 52 bits.
-#[target_feature(enable = "avx512f,avx512ifma")]
-pub(super) fn product<const W: usize>(out: &mut [u64], a: &[u32], b: &[u32]) {
-    const {
-        assert!(W == 4 || W == 7);
-        assert!(KARATSUBA_THRESHOLD == 44 && CHUNK_DIGITS <= 4 * KARATSUBA_THRESHOLD);
-        assert!((4 * (BASE - 1)).pow(2) < SCALE);
-    }
-    let bound = if W == 4 { 22 } else { 44 };
-    assert!(a.len() <= bound && b.len() <= bound && out.len() == a.len() + b.len());
-    let mut padded = [0u64; 64];
-    for (dst, &v) in padded[8..].iter_mut().zip(b) {
-        *dst = u64::from(v);
-    }
-    let zero = _mm512_setzero_si512();
-    let mut sums = [zero; W];
-    let (full, rem) = out.split_at_mut(a.len() / 8 * 8);
+// Generate both windows with their exact target features so the multiply-add
+// stays inside the loop on CPUs with and without IFMA. Each operand fits in
+// 32 bits. Even after two Karatsuba sums each product fits in 52 bits, so
+// IFMA and widening multiplication add the same value to a full u64 lane.
+macro_rules! define_product {
+    ($name:ident, $features:literal, $madd:ident) => {
+        #[target_feature(enable = $features)]
+        pub(super) fn $name<const W: usize>(out: &mut [u64], a: &[u32], b: &[u32]) {
+            const {
+                assert!(W == 4 || W == 7);
+                assert!(KARATSUBA_THRESHOLD == 44 && CHUNK_DIGITS <= 4 * KARATSUBA_THRESHOLD);
+                assert!((4 * (BASE - 1)).pow(2) < SCALE);
+            }
+            let bound = if W == 4 { 22 } else { 44 };
+            assert!(a.len() <= bound && b.len() <= bound && out.len() == a.len() + b.len());
+            let mut padded = [0u64; 64];
+            for (dst, &v) in padded[8..].iter_mut().zip(b) {
+                *dst = u64::from(v);
+            }
+            let bp = padded.as_ptr();
+            let zero = _mm512_setzero_si512();
+            let mut sums = [zero; W];
+            let (full, rem) = out.split_at_mut(a.len() / 8 * 8);
 
-    // Keep the last partial group in the same loop. A separate fixed-width
-    // loop hoisted dozens of overlapping loads, spilling vectors on x86-64.
-    // Row r of group g adds a[8*g+r] * b[8*u+s-r] to lane s of vector u,
-    // which holds coefficient 8*(g+u)+s. W covers bound+7 padded lanes.
-    for (g, group) in a.chunks(8).enumerate() {
-        for (r, &v) in group.iter().enumerate() {
-            let av = _mm512_set1_epi64(i64::from(v));
-            for (u, sum) in sums.iter_mut().enumerate() {
-                if 8 * u < bound + r {
-                    let offset = 8 + 8 * u - r;
-                    // SAFETY: u <= 6, r <= 7. The start is in 1..=56, so
-                    // all eight u64 lanes lie within the initialized array.
-                    let bv = unsafe { _mm512_loadu_epi64(padded.as_ptr().add(offset).cast()) };
-                    *sum = _mm512_madd52lo_epu64(*sum, av, bv);
+            // Keep the last partial group in the same loop. A separate fixed-width
+            // loop hoisted dozens of overlapping loads, spilling vectors on x86-64.
+            // Row r of group g adds a[8*g+r] * b[8*u+s-r] to lane s of vector u,
+            // which holds coefficient 8*(g+u)+s. W covers bound+7 padded lanes.
+            for (g, group) in a.chunks(8).enumerate() {
+                for (r, &v) in group.iter().enumerate() {
+                    let av = _mm512_set1_epi64(i64::from(v));
+                    for (u, sum) in sums.iter_mut().enumerate() {
+                        if 8 * u < bound + r {
+                            let offset = 8 + 8 * u - r;
+                            // SAFETY: u <= 6, r <= 7. The start is in 1..=56, so
+                            // all eight u64 lanes lie within the initialized array.
+                            let bv = unsafe { _mm512_loadu_epi64(bp.add(offset).cast()) };
+                            *sum = $madd(*sum, av, bv);
+                        }
+                    }
+                }
+                if group.len() == 8 {
+                    // Later rows cannot change the first eight coefficients.
+                    let dst = &mut full[8 * g..8 * g + 8];
+                    // SAFETY: dst holds eight u64 values.
+                    unsafe { _mm512_storeu_epi64(dst.as_mut_ptr().cast(), sums[0]) };
+                    // Rebuild the window so LLVM can keep accumulators in registers.
+                    sums = core::array::from_fn(|i| if i + 1 < W { sums[i + 1] } else { zero });
                 }
             }
-        }
-        if group.len() == 8 {
-            // Later rows cannot change the first eight coefficients.
-            let dst = &mut full[8 * g..8 * g + 8];
-            // SAFETY: dst holds eight u64 values.
-            unsafe { _mm512_storeu_epi64(dst.as_mut_ptr().cast(), sums[0]) };
-            for i in 1..W {
-                sums[i - 1] = sums[i];
+            // rem has b.len() + a.len()%8 <= bound+7 coefficients, including
+            // the zero slot for the top carry.
+            let (windows, last) = rem.as_chunks_mut::<8>();
+            for (dst, &v) in windows.iter_mut().zip(&sums) {
+                // SAFETY: dst holds eight u64 values.
+                unsafe { _mm512_storeu_epi64(dst.as_mut_ptr().cast(), v) };
             }
-            sums[W - 1] = zero;
+            if !last.is_empty() {
+                let mask = (1u8 << last.len()) - 1;
+                // SAFETY: the active lanes cover exactly last.
+                unsafe {
+                    _mm512_mask_storeu_epi64(last.as_mut_ptr().cast(), mask, sums[windows.len()])
+                };
+            }
         }
-    }
-    // rem has b.len() + a.len()%8 <= bound+7 coefficients, including
-    // the zero slot for the top carry.
-    let (windows, last) = rem.as_chunks_mut::<8>();
-    for (dst, &v) in windows.iter_mut().zip(&sums) {
-        // SAFETY: dst holds eight u64 values.
-        unsafe { _mm512_storeu_epi64(dst.as_mut_ptr().cast(), v) };
-    }
-    if !last.is_empty() {
-        let mask = (1u8 << last.len()) - 1;
-        // SAFETY: the active lanes cover exactly last.
-        unsafe { _mm512_mask_storeu_epi64(last.as_mut_ptr().cast(), mask, sums[windows.len()]) };
-    }
+    };
 }
+
+#[target_feature(enable = "avx512f")]
+#[inline]
+fn mul_add(sum: __m512i, a: __m512i, b: __m512i) -> __m512i {
+    _mm512_add_epi64(sum, _mm512_mul_epu32(a, b))
+}
+
+define_product!(product, "avx512f,avx512ifma", _mm512_madd52lo_epu64);
+define_product!(product_f, "avx512f", mul_add);
 
 /// Move the large part of each carry one lane to the left, twice. This
 /// leaves at most a single unit per column to propagate across a long run.
@@ -122,26 +137,9 @@ pub(super) fn carry(out: &mut [u32], coef: &[u64], add_len: usize, carry_in: u64
     let lanes: [u64; 8] = unsafe { core::mem::transmute(_mm512_add_epi64(first, second)) };
     let mut carry = lanes[7];
     if _mm512_cmpge_epu64_mask(max, base) != 0 {
-        carry += normalize_extra(blocks.as_flattened_mut());
+        carry += super::normalize_extra(blocks.as_flattened_mut());
     }
-    for (i, (dst, &c)) in tail.iter_mut().zip(&coef[n..]).enumerate() {
-        let v = c + carry + if n + i < add_len { u64::from(*dst) } else { 0 };
-        *dst = (v % BASE) as u32;
-        carry = v / BASE;
-    }
-    carry
-}
-
-/// Repair a remaining overflow including any chain of BASE-1 digits.
-#[cold]
-fn normalize_extra(out: &mut [u32]) -> u64 {
-    let mut carry = 0;
-    for d in out {
-        let x = *d + carry;
-        carry = u32::from(x >= BASE as u32);
-        *d = x - carry * BASE as u32;
-    }
-    u64::from(carry)
+    super::carry_serial(tail, &coef[n..], add_len.saturating_sub(n), carry)
 }
 
 /// Format 16 whole columns. For `q_j = floor(c / 58^j)`, digit j is

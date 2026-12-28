@@ -102,9 +102,55 @@ The [x86-64 IFMA kernels](src/encode/stack/ifma.rs) exploit three bounds.
   up the alphabet. A final overlapping window writes identical characters.
   The trimmed top column is handled separately.
 
-The remaining schoolbook paths include little-endian AArch64 NEON, x86-64
-AVX-512F, AVX2 and portable Rust. The fallback carry pass interleaves four
-serial chains. Both carry paths use a scalar loop on short slices.
+AVX-512F without IFMA uses the same product window. Each lane computes
+a widening unsigned 32-bit product followed by a 64-bit addition. This path
+can use AVX2 for carries and formatting when available.
+
+The [AVX2 kernels](src/encode/stack/avx2.rs) use four lanes of 32-by-32
+unsigned multiplication with 64-bit results. A window of seven or twelve
+vectors includes the three possible displaced columns for a right operand
+of up to 22 or 44 columns. Four input rows finalize four output columns.
+The last store masks off any lanes beyond the output.
+
+AVX2 and [Wasm SIMD128](src/encode/stack/wasm.rs) propagate carries in groups
+of four. For a coefficient `c < 2^55` and `B = 58^4`, write
+`q = floor((c >> 23) × floor(2^55 / B) / 2^32)`. Truncating the input loses
+less than `2^23 / B` in the quotient. Rounding down the reciprocal loses
+less than `c / 2^55`. Thus `q` is at most two short and `c - q × B < 3B`.
+With the preceding quotient and a low digit, `v < 179B < 2^31`. The upward
+reciprocal gives the exact next quotient because `v × B < 2^55`. A final
+repair handles any remaining overflows as in the IFMA case.
+
+[AVX2 formatting](src/encode/matrix/x86.rs) processes eight columns. For
+`c = 3364q + r`, adding `(65536 - 3364)q` packs the two base-3364 digits into
+two 16-bit halves. The same identity with `256 - 58` packs each half into
+two bytes. The fixed encoder supplies the reciprocal constants and alphabet
+mapping. The last eight-column window may overlap the preceding one.
+
+[SSE2](src/encode/stack/sse2.rs) and [NEON](src/encode/stack/neon.rs)
+split the right operand into groups of at most 22 columns. Twelve two-lane
+accumulators cover each group and its one-column displacement. Two input
+rows finalize two columns. A second group adds into the overlapping output.
+For operands shorter than four columns, both use the portable loop.
+
+The [NEON carry pass](src/encode/stack/neon.rs) uses signed doubling high
+products on nonnegative operands. With `S = 2^54` and `B = 58^4`, the first
+estimate is `q = 2 × floor((c >> 24) × floor(S/B) / 2^31)`. Truncating the
+coefficient, rounding the reciprocal down and rounding to an even quotient
+each lose less than two units. Hence `c - q × B < 6B`. With the preceding
+estimate and a low digit, `v < 182B < 2^31`. The next quotient uses
+`M = ceil(S/B)`. Since `v × (M × B - S) < S`, it is exact. A single repair
+handles remaining overflows before the scalar tail.
+
+[NEON formatting](src/encode/matrix/neon.rs) applies the four-digit packing
+identity above to four columns. Three independent high multiplies use
+reciprocal scales of `2^31`, `2^36` and `2^42`. Each scale exceeds the product
+of `B` and the associated divisor. A table lookup converts the packed digits
+to the alphabet and a byte reversal puts them in output order.
+
+Wasm SIMD128 uses the portable schoolbook product and scalar character
+packing. The vector carry kernels start at 32 columns. The fallback
+interleaves four serial chains and uses one chain below 16 columns.
 
 On little-endian AArch64 with NEON, on x86-64 with AVX2 or AVX-512F and on Wasm, large
 encoding can instead use a
@@ -223,10 +269,11 @@ On NEON the NTT decoder overtakes batched decoding before Karatsuba does.
 
 | Target | Selected operations | Source layout |
 | --- | --- | --- |
-| Little-endian AArch64 + NEON | Matrix parsing/panels and character packing; fixed encoders; NTT butterflies, pointwise products and CRT | `matrix/neon.rs`, `encode/matrix/neon.rs`, `ntt/neon.rs` |
-| x86-64 SSE4.1 / AVX2 | Matrix panels; AVX2 Matrix parsing; AVX2 fixed 64-byte encoding; target-feature Rust NTT wrappers | `matrix/x86.rs`, `encode/matrix/x86.rs`, `ntt/x86.rs` |
-| x86-64 AVX-512 | Native NTT; VBMI fixed 64-byte encoding; IFMA radix-`2^52` schoolbook leaves and base-`58^4` products, carries and character packing | `ntt/avx512.rs`, `encode/matrix/x86.rs`, `mul_ifma/avx512.rs`, `encode/stack/ifma.rs` |
-| Wasm with `simd128` | Matrix parsing/panels; fixed 64-byte column sums and characters; NTT butterflies, pointwise products and CRT | `matrix/wasm.rs`, `encode/matrix/wasm.rs`, `ntt/wasm.rs` |
+| Little-endian AArch64 + NEON | Matrix parsing, panels and character packing, fixed encoders, stack products, carries and characters, NTT butterflies, pointwise products and CRT | `matrix/neon.rs`, `encode/matrix/neon.rs`, `encode/stack/neon.rs`, `ntt/neon.rs` |
+| x86-64 SSE2 / SSE4.1 | SSE2 stack products, SSE4.1 Matrix panels | `encode/stack/sse2.rs`, `matrix/x86.rs` |
+| x86-64 AVX2 | Matrix parsing and panels, fixed 64-byte encoding, stack products, carries and characters, target-feature Rust NTT wrappers | `matrix/x86.rs`, `encode/matrix/x86.rs`, `encode/stack/avx2.rs`, `ntt/x86.rs` |
+| x86-64 AVX-512 | Native NTT, stack products with or without IFMA, VBMI fixed 64-byte encoding, IFMA radix-`2^52` schoolbook leaves and stack carries, IFMA + VBMI stack character packing | `ntt/avx512.rs`, `encode/matrix/x86.rs`, `mul_ifma/avx512.rs`, `encode/stack/ifma.rs` |
+| Wasm with `simd128` | Matrix parsing and panels, fixed 64-byte column sums and characters, stack carries, NTT butterflies, pointwise products and CRT | `matrix/wasm.rs`, `encode/matrix/wasm.rs`, `encode/stack/wasm.rs`, `ntt/wasm.rs` |
 | Scalar Wasm and other targets | Portable kernels; LLVM may vectorize them when the target permits it | Shared portable modules |
 
 On x86, runtime checks guard the required ISA combinations. With `std`, detection
@@ -254,11 +301,11 @@ tradeoffs; see [performance](docs/performance.md).
 
 Dispatch calls one `#[target_feature]` function per kernel. The vector code it runs
 is inlined into it, or kept in functions that have those features themselves (cold
-paths and kernels selected by pointer). Code on vectors therefore uses
-`#[inline(always)]` functions and explicit arrays, not `core` array and iterator
-adapters, nor closures outside `#[target_feature]` functions: those compile without
-the caller's target features, so a copy that LLVM keeps out of line turns each
-intrinsic into a call. CI checks every out-of-line crate function against
+paths and kernels selected by pointer). Vector helpers generally use
+`#[inline(always)]` and explicit arrays. The rolling products use fixed-size
+array construction to shift live accumulators. Check that these helpers inline
+because a closure compiled without the caller's target features can introduce
+a call for each intrinsic. CI checks every out-of-line crate function against
 `scripts/check_simd_inlining.txt`
 ([CORRECTNESS.md](CORRECTNESS.md#tests-and-independent-references)).
 

@@ -7,7 +7,19 @@
 //! pass per merge and zero heap allocation.
 
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+mod avx2;
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 mod ifma;
+#[cfg(all(
+    target_arch = "aarch64",
+    target_endian = "little",
+    target_feature = "neon"
+))]
+mod neon;
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+mod sse2;
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+mod wasm;
 
 use super::{bits, min_digits};
 use crate::BufferTooSmall;
@@ -472,7 +484,7 @@ fn poly_schoolbook(out: &mut [u64], a: &[u32], b: &[u32]) {
             target_endian = "little",
             target_feature = "neon"
         ) => {
-            poly_schoolbook_neon(out, a, b);
+            poly_schoolbook_128(out, a, b);
         }
         all(target_arch = "x86_64", target_feature = "sse2") => {
             if crate::cpu::ifma() {
@@ -490,25 +502,19 @@ fn poly_schoolbook(out: &mut [u64], a: &[u32], b: &[u32]) {
                 unsafe { poly_schoolbook_avx512(out, a, b) };
             } else if crate::cpu::avx2() {
                 // SAFETY: `avx2` detection succeeded.
-                unsafe { poly_schoolbook_avx2(out, a, b) };
+                unsafe { avx2::product(out, a, b) };
             } else {
-                poly_schoolbook_portable(out, a, b);
+                poly_schoolbook_128(out, a, b);
             }
         }
         _ => {
+            // On Wasm SIMD128, rolling products and tiled widening multiplies
+            // did not consistently beat this loop in the V8 encoder.
             poly_schoolbook_portable(out, a, b);
         }
     }
 }
 
-#[cfg(any(
-    test,
-    not(all(
-        target_arch = "aarch64",
-        target_endian = "little",
-        target_feature = "neon"
-    ))
-))]
 fn poly_schoolbook_portable(out: &mut [u64], a: &[u32], b: &[u32]) {
     out.fill(0);
     for (i, &ai) in a.iter().enumerate() {
@@ -519,298 +525,80 @@ fn poly_schoolbook_portable(out: &mut [u64], a: &[u32], b: &[u32]) {
     }
 }
 
-/// AVX-512F schoolbook convolution accumulating 8 consecutive `u64` output coefficients
-/// per ZMM register (`vpmovzxdq` + `vpmuludq` + `vpaddq`), unrolled by 2 in `i`.
+/// Same window schedule as IFMA, with separate widening products and additions.
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 #[target_feature(enable = "avx512f")]
 fn poly_schoolbook_avx512(out: &mut [u64], a: &[u32], b: &[u32]) {
-    use core::arch::x86_64::*;
-
-    let na = a.len();
-    let nb = b.len();
-    if na == 0 || nb == 0 {
-        out.fill(0);
-        return;
-    }
-    let mut b_pad = [0u32; KARATSUBA_THRESHOLD + 15];
-    b_pad[7..7 + nb].copy_from_slice(b);
-    let len = na + nb;
-    let octs = len / 8;
-    let bp = b_pad.as_ptr();
-    let ap = a.as_ptr();
-    let op = out.as_mut_ptr();
-    let mut q = 0;
-    while q < octs {
-        let k = 8 * q;
-        let i_lo = (k + 1).saturating_sub(nb);
-        let i_hi = (k + 8).min(na);
-        let mut acc0 = _mm512_setzero_si512();
-        let mut acc1 = _mm512_setzero_si512();
-        let mut i = i_lo;
-        while i + 2 <= i_hi {
-            // SAFETY: `i + 1 < i_hi <= na`, `6 + k - i >= 0`, and `7 + k - i + 8 <= nb + 15`.
-            unsafe {
-                let a0 = _mm512_set1_epi64(i64::from(*ap.add(i)));
-                let a1 = _mm512_set1_epi64(i64::from(*ap.add(i + 1)));
-                let b0 = _mm512_cvtepu32_epi64(_mm256_loadu_si256(bp.add(7 + k - i).cast()));
-                let b1 = _mm512_cvtepu32_epi64(_mm256_loadu_si256(bp.add(6 + k - i).cast()));
-                acc0 = _mm512_add_epi64(acc0, _mm512_mul_epu32(a0, b0));
-                acc1 = _mm512_add_epi64(acc1, _mm512_mul_epu32(a1, b1));
-            }
-            i += 2;
-        }
-        if i < i_hi {
-            // SAFETY: `i < i_hi <= na`, `7 + k - i >= 0`, and `7 + k - i + 8 <= nb + 15`.
-            unsafe {
-                let a0 = _mm512_set1_epi64(i64::from(*ap.add(i)));
-                let b0 = _mm512_cvtepu32_epi64(_mm256_loadu_si256(bp.add(7 + k - i).cast()));
-                acc0 = _mm512_add_epi64(acc0, _mm512_mul_epu32(a0, b0));
-            }
-        }
-        // SAFETY: `k + 8 <= len == out.len()`.
-        unsafe { _mm512_storeu_si512(op.add(k).cast(), _mm512_add_epi64(acc0, acc1)) };
-        q += 1;
-    }
-    let mut k = 8 * octs;
-    if k + 4 <= len {
-        let i_lo = (k + 1).saturating_sub(nb);
-        let i_hi = (k + 4).min(na);
-        let mut acc = _mm256_setzero_si256();
-        let mut i = i_lo;
-        while i < i_hi {
-            // SAFETY: `i < i_hi <= na`, `7 + k - i >= 4`, and `7 + k - i + 4 <= nb + 14`.
-            unsafe {
-                let a0 = _mm256_set1_epi64x(i64::from(*ap.add(i)));
-                let b0 = _mm256_cvtepu32_epi64(_mm_loadu_si128(bp.add(7 + k - i).cast()));
-                acc = _mm256_add_epi64(acc, _mm256_mul_epu32(a0, b0));
-            }
-            i += 1;
-        }
-        // SAFETY: `k + 4 <= len == out.len()`.
-        unsafe { _mm256_storeu_si256(op.add(k).cast(), acc) };
-        k += 4;
-    }
-    while k < len {
-        let i_lo = (k + 1).saturating_sub(nb);
-        let i_hi = (k + 1).min(na);
-        let mut s = 0u64;
-        let mut i = i_lo;
-        while i < i_hi {
-            s += u64::from(a[i]) * u64::from(b[k - i]);
-            i += 1;
-        }
-        out[k] = s;
-        k += 1;
+    if a.len().max(b.len()) <= 22 {
+        ifma::product_f::<4>(out, a, b);
+    } else {
+        ifma::product_f::<7>(out, a, b);
     }
 }
 
-/// AVX2 schoolbook convolution accumulating 8 consecutive `u64` output coefficients per
-/// pair of YMM registers (`vpmovzxdq` + `vpmuludq` + `vpaddq`).
-#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-#[target_feature(enable = "avx2")]
-fn poly_schoolbook_avx2(out: &mut [u64], a: &[u32], b: &[u32]) {
-    use core::arch::x86_64::*;
-
-    let na = a.len();
-    let nb = b.len();
-    if na == 0 || nb == 0 {
-        out.fill(0);
-        return;
-    }
-    let mut b_pad = [0u32; KARATSUBA_THRESHOLD + 15];
-    b_pad[7..7 + nb].copy_from_slice(b);
-    let len = na + nb;
-    let octs = len / 8;
-    let bp = b_pad.as_ptr();
-    let ap = a.as_ptr();
-    let op = out.as_mut_ptr();
-    let mut q = 0;
-    while q < octs {
-        let k = 8 * q;
-        let i_lo = (k + 1).saturating_sub(nb);
-        let i_hi = (k + 8).min(na);
-        let mut lo = _mm256_setzero_si256();
-        let mut hi = _mm256_setzero_si256();
-        let mut i = i_lo;
-        while i < i_hi {
-            // SAFETY: `i < i_hi <= na`, `7 + k - i >= 0`, and `11 + k - i + 4 <= nb + 15`.
-            unsafe {
-                let av = _mm256_set1_epi64x(i64::from(*ap.add(i)));
-                let b0 = _mm256_cvtepu32_epi64(_mm_loadu_si128(bp.add(7 + k - i).cast()));
-                let b1 = _mm256_cvtepu32_epi64(_mm_loadu_si128(bp.add(11 + k - i).cast()));
-                lo = _mm256_add_epi64(lo, _mm256_mul_epu32(av, b0));
-                hi = _mm256_add_epi64(hi, _mm256_mul_epu32(av, b1));
-            }
-            i += 1;
-        }
-        // SAFETY: `k + 8 <= len == out.len()`.
-        unsafe {
-            _mm256_storeu_si256(op.add(k).cast(), lo);
-            _mm256_storeu_si256(op.add(k + 4).cast(), hi);
-        }
-        q += 1;
-    }
-    let mut k = 8 * octs;
-    if k + 4 <= len {
-        let i_lo = (k + 1).saturating_sub(nb);
-        let i_hi = (k + 4).min(na);
-        let mut acc = _mm256_setzero_si256();
-        let mut i = i_lo;
-        while i < i_hi {
-            // SAFETY: `i < i_hi <= na`, `7 + k - i >= 4`, and `7 + k - i + 4 <= nb + 14`.
-            unsafe {
-                let av = _mm256_set1_epi64x(i64::from(*ap.add(i)));
-                let b0 = _mm256_cvtepu32_epi64(_mm_loadu_si128(bp.add(7 + k - i).cast()));
-                acc = _mm256_add_epi64(acc, _mm256_mul_epu32(av, b0));
-            }
-            i += 1;
-        }
-        // SAFETY: `k + 4 <= len == out.len()`.
-        unsafe { _mm256_storeu_si256(op.add(k).cast(), acc) };
-        k += 4;
-    }
-    while k < len {
-        let i_lo = (k + 1).saturating_sub(nb);
-        let i_hi = (k + 1).min(na);
-        let mut s = 0u64;
-        let mut i = i_lo;
-        while i < i_hi {
-            s += u64::from(a[i]) * u64::from(b[k - i]);
-            i += 1;
-        }
-        out[k] = s;
-        k += 1;
-    }
-}
-
-/// NEON schoolbook convolution accumulating 8 consecutive `u64` output coefficients in
-/// four vector registers across all `a[i]`, unrolled by 4 in `i` with `vmlal_laneq_u32`
-/// (zero GPR-to-NEON moves, 32 multiply-adds per 4 vector loads).
-#[cfg(all(
-    target_arch = "aarch64",
-    target_endian = "little",
-    target_feature = "neon"
+/// SSE2 and NEON keep 24 coefficients live, advancing two rows at a time.
+/// Two 22-column stripes cover the largest product. The second stripe
+/// adds to the first over exactly `a.len()` coefficients.
+#[cfg(any(
+    all(target_arch = "x86_64", target_feature = "sse2"),
+    all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    )
 ))]
-fn poly_schoolbook_neon(out: &mut [u64], a: &[u32], b: &[u32]) {
-    use core::arch::aarch64::*;
+fn poly_schoolbook_128(out: &mut [u64], a: &[u32], b: &[u32]) {
+    #[cfg(target_arch = "aarch64")]
+    use neon::stripe;
+    #[cfg(target_arch = "x86_64")]
+    use sse2::stripe;
 
-    let na = a.len();
-    let nb = b.len();
-    if na == 0 || nb == 0 {
-        out.fill(0);
-        return;
+    const { assert!(KARATSUBA_THRESHOLD == 44) }
+    if a.len().min(b.len()) < 4 {
+        // Short rows do not amortize the padded input.
+        poly_schoolbook_portable(out, a, b);
+    } else if b.len() <= 22 {
+        stripe::<false>(out, a, b);
+    } else {
+        stripe::<false>(&mut out[..22 + a.len()], a, &b[..22]);
+        // For odd row counts the last pair reads one coefficient
+        // beyond the overlap. It has no addend.
+        out[22 + a.len()] = 0;
+        stripe::<true>(&mut out[22..], a, &b[22..]);
     }
-    let mut b_pad = [core::mem::MaybeUninit::<u32>::uninit(); KARATSUBA_THRESHOLD + 15];
-    // SAFETY: `nb <= KARATSUBA_THRESHOLD`, so `0..7`, `7..7 + nb`, and `7 + nb..15 + nb`
-    // are disjoint and within `b_pad`; afterwards `b_pad[..nb + 15]` is fully initialized.
-    unsafe {
-        let bp = b_pad.as_mut_ptr().cast::<u32>();
-        bp.write_bytes(0, 7);
-        core::ptr::copy_nonoverlapping(b.as_ptr(), bp.add(7), nb);
-        bp.add(7 + nb).write_bytes(0, 8);
+}
+
+#[cfg(any(
+    all(target_arch = "x86_64", target_feature = "sse2"),
+    all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    ),
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+/// Repair a remaining overflow including any chain of BASE-1 digits.
+#[cold]
+fn normalize_extra(out: &mut [u32]) -> u64 {
+    let mut carry = 0;
+    for d in out {
+        let x = *d + carry;
+        carry = u32::from(x >= BASE as u32);
+        *d = x - carry * BASE as u32;
     }
-    let len = na + nb;
-    let octs = len / 8;
-    // SAFETY: NEON is enabled at compile time. `b_pad[..nb + 15]` is initialized.
-    // For each `k = 8 * q` and `i` in `i_lo..i_hi` (`i_lo = (k + 1).saturating_sub(nb)`,
-    // `i_hi = (k + 8).min(na)`):
-    // - In the 4-way loop (`i + 4 <= i_hi <= k + 8`), `base = 4 + k - i >= 0` and
-    //   `base + 12 <= nb + 15`.
-    // - In the tail (`i < i_hi <= k + 8`), `7 + k - i >= 0` and `11 + k - i + 4 <= nb + 14`.
-    // `k + 8 <= out.len()`.
-    unsafe {
-        let bp = b_pad.as_ptr().cast::<u32>();
-        let ap = a.as_ptr();
-        for q in 0..octs {
-            let k = 8 * q;
-            let i_lo = (k + 1).saturating_sub(nb);
-            let i_hi = (k + 8).min(na);
-            let (mut lo0, mut hi0) = (vdupq_n_u64(0), vdupq_n_u64(0));
-            let (mut lo1, mut hi1) = (vdupq_n_u64(0), vdupq_n_u64(0));
-            let mut i = i_lo;
-            while i + 4 <= i_hi {
-                let av = vld1q_u32(ap.add(i));
-                let base = bp.add(4 + k - i);
-                let w0 = vld1q_u32(base);
-                let w1 = vld1q_u32(base.add(4));
-                let w2 = vld1q_u32(base.add(8));
+    u64::from(carry)
+}
 
-                let a3 = w0;
-                let b3 = w1;
-                let a2 = vextq_u32::<1>(w0, w1);
-                let b2 = vextq_u32::<1>(w1, w2);
-                let a1 = vextq_u32::<2>(w0, w1);
-                let b1 = vextq_u32::<2>(w1, w2);
-                let a0 = vextq_u32::<3>(w0, w1);
-                let b0 = vextq_u32::<3>(w1, w2);
-
-                lo0 = vmlal_laneq_u32::<0>(lo0, vget_low_u32(a0), av);
-                hi0 = vmlal_high_laneq_u32::<0>(hi0, a0, av);
-                lo1 = vmlal_laneq_u32::<0>(lo1, vget_low_u32(b0), av);
-                hi1 = vmlal_high_laneq_u32::<0>(hi1, b0, av);
-
-                lo0 = vmlal_laneq_u32::<1>(lo0, vget_low_u32(a1), av);
-                hi0 = vmlal_high_laneq_u32::<1>(hi0, a1, av);
-                lo1 = vmlal_laneq_u32::<1>(lo1, vget_low_u32(b1), av);
-                hi1 = vmlal_high_laneq_u32::<1>(hi1, b1, av);
-
-                lo0 = vmlal_laneq_u32::<2>(lo0, vget_low_u32(a2), av);
-                hi0 = vmlal_high_laneq_u32::<2>(hi0, a2, av);
-                lo1 = vmlal_laneq_u32::<2>(lo1, vget_low_u32(b2), av);
-                hi1 = vmlal_high_laneq_u32::<2>(hi1, b2, av);
-
-                lo0 = vmlal_laneq_u32::<3>(lo0, vget_low_u32(a3), av);
-                hi0 = vmlal_high_laneq_u32::<3>(hi0, a3, av);
-                lo1 = vmlal_laneq_u32::<3>(lo1, vget_low_u32(b3), av);
-                hi1 = vmlal_high_laneq_u32::<3>(hi1, b3, av);
-                i += 4;
-            }
-            while i < i_hi {
-                let b0 = vld1q_u32(bp.add(7 + k - i));
-                let b1 = vld1q_u32(bp.add(11 + k - i));
-                let ai = *ap.add(i);
-                lo0 = vmlal_n_u32(lo0, vget_low_u32(b0), ai);
-                hi0 = vmlal_high_n_u32(hi0, b0, ai);
-                lo1 = vmlal_n_u32(lo1, vget_low_u32(b1), ai);
-                hi1 = vmlal_high_n_u32(hi1, b1, ai);
-                i += 1;
-            }
-            vst1q_u64(out.as_mut_ptr().add(k), lo0);
-            vst1q_u64(out.as_mut_ptr().add(k + 2), hi0);
-            vst1q_u64(out.as_mut_ptr().add(k + 4), lo1);
-            vst1q_u64(out.as_mut_ptr().add(k + 6), hi1);
-        }
+/// Short inputs and the final incomplete vector of each SIMD kernel.
+#[inline(always)]
+fn carry_serial(out: &mut [u32], coef: &[u64], add_len: usize, mut carry: u64) -> u64 {
+    debug_assert_eq!(out.len(), coef.len());
+    for (i, (dst, &c)) in out.iter_mut().zip(coef).enumerate() {
+        let v = c + carry + if i < add_len { u64::from(*dst) } else { 0 };
+        *dst = (v % BASE) as u32;
+        carry = v / BASE;
     }
-    let mut k = 8 * octs;
-    if k + 4 <= len {
-        // SAFETY: `b_pad[..nb + 15]` is initialized; `7 + k - i >= 4` and `<= nb + 10`.
-        unsafe {
-            let bp = b_pad.as_ptr().cast::<u32>();
-            let ap = a.as_ptr();
-            let i_lo = (k + 1).saturating_sub(nb);
-            let i_hi = (k + 4).min(na);
-            let (mut lo, mut hi) = (vdupq_n_u64(0), vdupq_n_u64(0));
-            for i in i_lo..i_hi {
-                let bv = vld1q_u32(bp.add(7 + k - i));
-                let ai = *ap.add(i);
-                lo = vmlal_n_u32(lo, vget_low_u32(bv), ai);
-                hi = vmlal_high_n_u32(hi, bv, ai);
-            }
-            vst1q_u64(out.as_mut_ptr().add(k), lo);
-            vst1q_u64(out.as_mut_ptr().add(k + 2), hi);
-        }
-        k += 4;
-    }
-    while k < len {
-        let i_lo = (k + 1).saturating_sub(nb);
-        let i_hi = (k + 1).min(na);
-        let mut s = 0u64;
-        for i in i_lo..i_hi {
-            s += u64::from(a[i]) * u64::from(b[k - i]);
-        }
-        out[k] = s;
-        k += 1;
-    }
+    carry
 }
 
 /// Carries `coef[..len] + out[..add_len] + carry_in` into `out[..len]` in base `BASE` (58^4),
@@ -824,17 +612,29 @@ fn carry_chunk(out: &mut [u32], coef: &[u64], add_len: usize, carry_in: u64) -> 
         // SAFETY: IFMA detection includes AVX-512F.
         return unsafe { ifma::carry(out, coef, add_len, carry_in) };
     }
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    if out.len() >= 32 && crate::cpu::avx2() {
+        // SAFETY: AVX2 detection succeeded.
+        return unsafe { avx2::carry(out, coef, add_len, carry_in) };
+    }
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    ))]
+    if out.len() >= 32 {
+        return neon::carry(out, coef, add_len, carry_in);
+    }
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    if out.len() >= 32 {
+        return wasm::carry(out, coef, add_len, carry_in);
+    }
+    // The two-lane SSE2 carry lost to the four independent chains
+    // below on long blocks with addends.
     const K: usize = 4;
     let len = out.len();
     if len < 16 {
-        let mut c = carry_in;
-        for i in 0..len {
-            let add = if i < add_len { u64::from(out[i]) } else { 0 };
-            let v = coef[i] + c + add;
-            out[i] = (v % BASE) as u32;
-            c = v / BASE;
-        }
-        return c;
+        return carry_serial(out, coef, add_len, carry_in);
     }
     let step = |digit: &mut u32, i: usize, carry: u64| {
         let add = if i < add_len { u64::from(*digit) } else { 0 };
@@ -900,6 +700,12 @@ fn write_base4(zeros: usize, digits: &[u32], output: &mut [u8]) -> Result<usize,
         unsafe { ifma::digits(rest, chunks) };
         return Ok(n);
     }
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    if rest.len() >= 8 && crate::cpu::avx2() {
+        // SAFETY: the CPU has AVX2.
+        unsafe { super::matrix::digits_u32(rest, chunks) };
+        return Ok(n);
+    }
     core::cfg_select! {
         all(
             target_arch = "aarch64",
@@ -909,6 +715,8 @@ fn write_base4(zeros: usize, digits: &[u32], output: &mut [u8]) -> Result<usize,
             super::matrix::digits_u32(rest, chunks);
         }
         _ => {
+            // SSE2 formatting and overlapping SIMD128 stores on V8
+            // did not consistently improve whole-encoder timings.
             for (o, &c) in chunks.iter_mut().zip(rest.iter().rev()) {
                 *o = super::matrix::four_digits(u64::from(c));
             }
@@ -949,7 +757,7 @@ mod tests {
     fn poly_schoolbook_and_karatsuba_match_portable() {
         let mut rng = Xoshiro256PlusPlus::seed_from_u64(0x57AC_0001);
         for na in 0..=KARATSUBA_THRESHOLD {
-            for nb in [0, 1, 2, 3, 4, 5, 15, 22, 31, 43, KARATSUBA_THRESHOLD] {
+            for nb in 0..=KARATSUBA_THRESHOLD {
                 let a: Vec<u32> = (0..na).map(|_| rng.next_u32() % BASE as u32).collect();
                 let b: Vec<u32> = (0..nb).map(|_| rng.next_u32() % BASE as u32).collect();
                 let mut want = vec![0u64; na + nb];
@@ -988,6 +796,54 @@ mod tests {
                     poly_mul(&mut got, &a, &b, &mut k_u64, &mut k_u32);
                     assert_eq!(got, want, "karatsuba {na} x {nb}, max={max}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn carry_kernels_match_serial_at_boundaries() {
+        check_carry(carry_chunk);
+        #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+        if crate::cpu::avx2() {
+            // SAFETY: AVX2 was detected. Exercise this path even on IFMA hosts.
+            check_carry(|out, coef, add, initial| unsafe { avx2::carry(out, coef, add, initial) });
+        }
+    }
+
+    fn check_carry(carry: impl Fn(&mut [u32], &[u64], usize, u64) -> u64) {
+        const MAX_COEF: u64 = CHUNK_DIGITS as u64 * (BASE - 1).pow(2) + BASE - 1;
+        const MAX_CARRY: u64 = CHUNK_DIGITS as u64 * BASE;
+        let c = (MAX_COEF / BASE - 1) * BASE;
+
+        // This multiple of BASE makes the AVX2 and SIMD128 first estimate two short.
+        assert_eq!(c / BASE - (((c >> 23) * ((1u64 << 55) / BASE)) >> 32), 2);
+        for len in [3, 4, 5, 31, 32, 33, 34, 35, 44, 88, 175, 350] {
+            let mut coef = vec![MAX_COEF; len];
+            for (i, x) in coef.iter_mut().enumerate() {
+                *x = [MAX_COEF, c - 1, c, c + 1, BASE, BASE - 1, 0][i % 7];
+            }
+            for add in (0..=len.min(8)).chain([len / 2, len]) {
+                let mut buf = vec![BASE as u32 - 1; len + 2];
+                let out = &mut buf[1..=len];
+                let last = carry(out, &coef, add, MAX_CARRY);
+                let mut expected = MAX_CARRY;
+                for (i, (&v, &digit)) in coef.iter().zip(&*out).enumerate() {
+                    let x = v + expected + if i < add { BASE - 1 } else { 0 };
+                    assert_eq!(u64::from(digit), x % BASE, "{len}, {add}, {i}");
+                    expected = x / BASE;
+                }
+                assert_eq!(last, expected);
+                assert_eq!([buf[0], buf[len + 1]], [BASE as u32 - 1; 2]);
+            }
+            // The second quotient of BASE is one. Its neighbor becomes
+            // BASE, forcing a repair through every following BASE-1.
+            let mut out = vec![u32::MAX; len];
+            for start in [0, 1, 3, 4, 7, 8].into_iter().filter(|&i| i < len) {
+                coef.fill(BASE - 1);
+                coef[start] = BASE;
+                assert_eq!(carry(&mut out, &coef, 0, 0), 1);
+                assert!(out[..start].iter().all(|&x| x == BASE as u32 - 1));
+                assert!(out[start..].iter().all(|&x| x == 0));
             }
         }
     }
@@ -1110,8 +966,8 @@ mod tests {
     #[test]
     fn poly_schoolbook_x86_matches_portable() {
         let mut rng = Xoshiro256PlusPlus::seed_from_u64(0x57AC_0005);
-        for na in [0, 1, 2, 3, 4, 7, 8, 9, 15, 16, 22, 31, 43, 44] {
-            for nb in [0, 1, 2, 3, 4, 7, 8, 9, 15, 16, 22, 31, 43, 44] {
+        for na in 0..=KARATSUBA_THRESHOLD {
+            for nb in 0..=KARATSUBA_THRESHOLD {
                 let a: Vec<u32> = (0..na)
                     .map(|_| rng.next_u32() % (4 * BASE as u32))
                     .collect();
@@ -1120,17 +976,23 @@ mod tests {
                     .collect();
                 let mut want = vec![0u64; na + nb];
                 poly_schoolbook_portable(&mut want, &a, &b);
+                type Product = fn(&mut [u64], &[u32], &[u32]);
+                let check = |name: &str, kernel: Product| {
+                    let mut got = vec![u64::MAX; na + nb + 2];
+                    kernel(&mut got[1..1 + na + nb], &a, &b);
+                    assert_eq!(got[1..1 + na + nb], want, "{name} {na}x{nb}");
+                    assert_eq!([got[0], got[1 + na + nb]], [u64::MAX; 2]);
+                };
+                check("sse2", poly_schoolbook_128);
                 if crate::cpu::avx2() {
-                    let mut got = vec![0xA5A5_A5A5_A5A5_A5A5u64; na + nb];
-                    // SAFETY: `avx2` detection succeeded.
-                    unsafe { poly_schoolbook_avx2(&mut got, &a, &b) };
-                    assert_eq!(got, want, "avx2 {na}x{nb}");
+                    // SAFETY: AVX2 was detected.
+                    check("avx2", |o, a, b| unsafe { avx2::product(o, a, b) });
                 }
                 if crate::cpu::avx512f() {
-                    let mut got = vec![0xA5A5_A5A5_A5A5_A5A5u64; na + nb];
-                    // SAFETY: `avx512f` detection succeeded.
-                    unsafe { poly_schoolbook_avx512(&mut got, &a, &b) };
-                    assert_eq!(got, want, "avx512 {na}x{nb}");
+                    // SAFETY: AVX-512F was detected.
+                    check("avx512f", |o, a, b| unsafe {
+                        poly_schoolbook_avx512(o, a, b)
+                    });
                 }
             }
         }

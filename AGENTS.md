@@ -18,6 +18,14 @@ reports out of commits. Use ignored `target/measurements/`, temporary directorie
 or CI artifacts. Do not ignore CSV/JSON or binary files globally; configuration
 and regression fixtures may use those formats.
 
+## SIMD changes
+
+For each SIMD optimization, try the same idea on every supported backend where
+it applies. Cover x86-64 SSE, AVX2 and AVX-512 variants, AArch64 NEON and
+WebAssembly SIMD128. Check results against a scalar reference, benchmark the
+public path where possible, and explain any backend that keeps its existing
+implementation. Distinguish native timings from emulated checks.
+
 ## Documentation to update with code
 
 Update the relevant guide in the same change when its description becomes wrong.
