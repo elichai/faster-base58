@@ -33,6 +33,13 @@ mod wasm;
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 mod x86;
 
+#[cfg(all(
+    any(all(feature = "alloc", not(feature = "cache")), test, kani),
+    target_arch = "x86_64",
+    target_feature = "sse2"
+))]
+pub(crate) use x86::digits_u32;
+
 /// One backend's kernels: the decoder's panel kernel, and [`digits`]'s.
 #[cfg(any(feature = "cache", test, feature = "__internals", kani))]
 struct Kernels {

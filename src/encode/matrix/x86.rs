@@ -352,6 +352,46 @@ fn alphabet(d: __m256i) -> __m256i {
     _mm256_sub_epi8(_mm256_add_epi8(base, wide), narrow)
 }
 
+/// Format normalized columns in descending order, eight at a time.
+#[cfg(any(all(feature = "alloc", not(feature = "cache")), test, kani))]
+#[target_feature(enable = "avx2")]
+pub(crate) fn digits_u32(cols: &[u32], out: &mut [[u8; 4]]) {
+    let n = cols.len();
+    assert!(n >= 8 && out.len() == n);
+    let mut end = n;
+    loop {
+        let start = end - 8;
+        // SAFETY: end stays in 8..=n, so the load covers eight whole columns.
+        let c = unsafe { _mm256_loadu_si256(cols.as_ptr().add(start).cast()) };
+        // Each 32-bit lane holds c = 3364*q + r. Adding (65536-3364)*q
+        // produces (q << 16) | r, exact because c < 3364^2. Repeat
+        // with 16-bit lanes, multiplying by 256-58 to pack digit pairs.
+        let m = _mm256_set1_epi64x(DIV_3364);
+        let even = _mm256_mul_epu32(c, m);
+        let odd = _mm256_mul_epu32(_mm256_srli_epi64::<32>(c), m);
+        let q =
+            _mm256_blend_epi32::<0xaa>(_mm256_srli_epi64::<36>(even), _mm256_srli_epi64::<4>(odd));
+        let pairs = _mm256_add_epi32(c, _mm256_mullo_epi32(q, _mm256_set1_epi32(65536 - 3364)));
+        let hi = _mm256_srli_epi16::<2>(_mm256_mulhi_epu16(pairs, _mm256_set1_epi16(DIV_58)));
+        let digits = _mm256_add_epi16(pairs, _mm256_mullo_epi16(hi, _mm256_set1_epi16(256 - 58)));
+        // Reverse the eight little-endian columns and their four digits.
+        let halves = _mm256_permute4x64_epi64::<0x4e>(digits);
+        #[rustfmt::skip]
+        let reverse = _mm256_setr_epi8(
+            15,14,13,12,11,10,9,8,7,6,5,4,3,2,1,0,
+            15,14,13,12,11,10,9,8,7,6,5,4,3,2,1,0,
+        );
+        let text = alphabet(_mm256_shuffle_epi8(halves, reverse));
+        // SAFETY: n-end..n-start is an in-bounds window of eight columns.
+        unsafe { _mm256_storeu_si256(out.as_mut_ptr().add(n - end).cast(), text) };
+        if start == 0 {
+            break;
+        }
+        // The last window may repeat some columns with identical bytes.
+        end = start.max(8);
+    }
+}
+
 /// The column sums of `x`'s words, four columns per block, with the contract of
 /// `fixed::portable::cols`.
 #[cfg(test)]
@@ -425,6 +465,32 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn digits_u32_all_columns_and_overlapping_windows() {
+        if !avx2() {
+            return;
+        }
+        for first in (0..COL_BASE as u32).step_by(8) {
+            let cols = core::array::from_fn::<_, 8, _>(|i| first + i as u32);
+            let mut got = [[0; 4]; 8];
+            // SAFETY: the CPU has AVX2.
+            unsafe { digits_u32(&cols, &mut got) };
+            for (&v, text) in cols.iter().rev().zip(got) {
+                assert_eq!(text, four_digits(v.into()));
+            }
+        }
+        for len in 8..=25 {
+            let cols = core::array::from_fn::<_, 25, _>(|i| (COL_BASE as u32 - 1) * i as u32 / 24);
+            let mut got = [[0xa5; 4]; 27];
+            // SAFETY: the CPU has AVX2.
+            unsafe { digits_u32(&cols[..len], &mut got[1..=len]) };
+            for (&v, &text) in cols[..len].iter().rev().zip(&got[1..=len]) {
+                assert_eq!(text, four_digits(v.into()));
+            }
+            assert_eq!([got[0], got[len + 1]], [[0xa5; 4]; 2]);
         }
     }
 

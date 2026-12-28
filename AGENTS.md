@@ -18,6 +18,14 @@ reports out of commits. Use ignored `target/measurements/`, temporary directorie
 or CI artifacts. Do not ignore CSV/JSON or binary files globally; configuration
 and regression fixtures may use those formats.
 
+## SIMD changes
+
+For each SIMD optimization, try the same idea on every supported backend where
+it applies. Cover x86-64 SSE, AVX2 and AVX-512 variants, AArch64 NEON and
+WebAssembly SIMD128. Check results against a scalar reference, benchmark the
+public path where possible, and explain any backend that keeps its existing
+implementation. Distinguish native timings from emulated checks.
+
 ## Documentation to update with code
 
 Update the relevant guide in the same change when its description becomes wrong.
@@ -66,6 +74,19 @@ are not passing tests. Preserve unresolved verification gaps in the guides.
 
 The README prioritizes M5, generic x86-64 and Wasm results. Keep
 `-C target-cpu=native` comparisons in the performance guide.
+
+## Pull request descriptions
+
+Every PR description must report both benchmark results and changes in linked
+library size. Compare the PR with its base using the same build settings and
+workloads. Show latency or throughput and library size before and after the
+change, including the size delta in bytes. If either comparison is unavailable
+or does not apply, identify it and explain why.
+
+List the benchmarks still needed, or state that none remain. For each pending
+run, name the workload, backend, hardware and operating system. NEON changes
+require native benchmarks on macOS with Apple silicon. Keep that run listed
+as pending until measured, even if Linux or emulated checks have passed.
 
 ## Before committing
 

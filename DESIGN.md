@@ -62,14 +62,97 @@ from 112 through 4096 significant bytes (3072 on scalar Wasm, 768 on Wasm with
 matrix column kernel (`columns_64`), a binary tree merges blocks up to 512 bytes using
 compile-time powers `256^64` through `256^256`, and larger inputs fold 512-byte blocks
 in place with `256^512` (1,316 bytes of compile-time power constants in total).
-Products use uncarried `u64` polynomial Karatsuba down to a 44-digit schoolbook
-basecase (with SIMD convolutions on little-endian AArch64 NEON, x86-64 AVX-512F and
-AVX2), followed by a four-way interleaved carry pass. Two out-of-line stack frames keep
-small encodes free
-of stack probes (~3.1 KiB through 512 bytes, ~13.4 KiB for 513–4096 bytes). The
-standalone Karatsuba division-tree encoder remains an internal comparison hook
-(`__internals`); no-allocation builds (`!alloc`) keep batched encoding outside 32/64
-bytes to preserve minimal stack and linked code size.
+All-zero leaves contribute no columns. Their position still counts in the
+power used by their parent. Two out-of-line frames keep the conversion arrays
+off the stack of short calls. The standalone Karatsuba division-tree encoder
+remains an internal comparison hook (`__internals`). Builds without `alloc`
+keep batched encoding outside 32/64 bytes.
+
+Products use uncarried `u64` polynomial Karatsuba down to 44 columns. For a
+split at `T = X^m`, let the low and high products be `A + BT` and `C + DT`.
+Save the difference `B − C` in m words, then overwrite the two middle blocks
+with the product of sums `E + FT`. The four result blocks are `A`,
+`E − A + (B − C)`, `F − (B − C) − D` and `D`. The intermediate differences
+can wrap modulo 2⁶⁴. The final coefficients are nonnegative and fit in 64 bits.
+An unbalanced split saves only the overlapping coefficients. At most two
+recursive splits give at most `4 × (58^4 − 1)` per input to a schoolbook product.
+
+The [x86-64 IFMA kernels](src/encode/stack/ifma.rs) exploit three bounds.
+
+- A pair of these inputs has product below 2⁵¹. The low IFMA instruction
+  adds that entire product into a 64-bit lane. Four or seven vectors cover
+  22 or 44 columns and the displacement of up to seven rows. Each group
+  of eight rows finalizes the bottom eight coefficients.
+- Write `B = 58^4` and `D = B / 16`. A coefficient c contains at most
+  175 products of input digits plus one digit, even where two rolling blocks
+  overlap. Thus `c < 2^55`. Dividing `c >> 4` by D with a 52-bit reciprocal
+  rounded down gives the true quotient or one less. Subtract that estimate
+  times B and add the neighboring estimate and any low digit. This leaves
+  a value v below `178B < 2^31`. Rounding the reciprocal up now gives an
+  exact quotient because `(v >> 4) × D < 2^52`. Move that quotient to the
+  next lane. Each resulting digit is below `B + 178`. An overflow in any
+  lane triggers one serial repair of the vectorized prefix, including
+  propagation through runs of `B − 1`. A scalar tail consumes both outgoing
+  estimates and the repair carry.
+- With VBMI, 16 normalized columns produce 64 characters. For one column c
+  let `q_j = floor(c / 58^j)`. Its four numeric digits pack into one word as
+  `c + 198 × (q_1 + 256 × q_2 + 65536 × q_3)`. The quotients use upward
+  reciprocals. Their rounding errors cannot change a digit because
+  `c × 58^3 < 58^7 < 2^52`. Byte permutations reverse the order and look
+  up the alphabet. A final overlapping window writes identical characters.
+  The trimmed top column is handled separately.
+
+AVX-512F without IFMA uses the same product window. Each lane computes
+a widening unsigned 32-bit product followed by a 64-bit addition. This path
+can use AVX2 for carries and formatting when available.
+
+The [AVX2 kernels](src/encode/stack/avx2.rs) use four lanes of 32-by-32
+unsigned multiplication with 64-bit results. A window of seven or twelve
+vectors includes the three possible displaced columns for a right operand
+of up to 22 or 44 columns. Four input rows finalize four output columns.
+The last store masks off any lanes beyond the output.
+
+AVX2 propagates carries in groups of four. For a coefficient `c < 2^55`
+and `B = 58^4`, write
+`q = floor((c >> 23) × floor(2^55 / B) / 2^32)`. Truncating the input loses
+less than `2^23 / B` in the quotient. Rounding down the reciprocal loses
+less than `c / 2^55`. Thus `q` is at most two short and `c - q × B < 3B`.
+With the preceding quotient and a low digit, `v < 179B < 2^31`. The upward
+reciprocal gives the exact next quotient because `v × B < 2^55`. A final
+repair handles any remaining overflows as in the IFMA case.
+
+[AVX2 formatting](src/encode/matrix/x86.rs) processes eight columns. For
+`c = 3364q + r`, adding `(65536 - 3364)q` packs the two base-3364 digits into
+two 16-bit halves. The same identity with `256 - 58` packs each half into
+two bytes. The fixed encoder supplies the reciprocal constants and alphabet
+mapping. The last eight-column window may overlap the preceding one.
+
+[SSE2](src/encode/stack/sse2.rs) and [NEON](src/encode/stack/neon.rs)
+split the right operand into groups of at most 22 columns. Twelve two-lane
+accumulators cover each group and its one-column displacement. Two input
+rows finalize two columns. A second group adds into the overlapping output.
+For operands shorter than four columns, both use the portable loop.
+
+The [NEON carry pass](src/encode/stack/neon.rs) uses signed doubling high
+products on nonnegative operands. With `S = 2^54` and `B = 58^4`, the first
+estimate is `q = 2 × floor((c >> 24) × floor(S/B) / 2^31)`. Truncating the
+coefficient, rounding the reciprocal down and rounding to an even quotient
+each lose less than two units. Hence `c - q × B < 6B`. With the preceding
+estimate and a low digit, `v < 182B < 2^31`. The next quotient uses
+`M = ceil(S/B)`. Since `v × (M × B - S) < S`, it is exact. A single repair
+handles remaining overflows before the scalar tail.
+
+[NEON formatting](src/encode/matrix/neon.rs) applies the four-digit packing
+identity above to four columns. Three independent high multiplies use
+reciprocal scales of `2^31`, `2^36` and `2^42`. Each scale exceeds the product
+of `B` and the associated divisor. A table lookup converts the packed digits
+to the alphabet and a byte reversal puts them in output order.
+
+Wasm uses the portable schoolbook product, carry and character packing.
+On scalar Wasm only full leaves starting with zero need a 64-byte zero
+comparison. Partial leaves already skipped their leading zeros. On targets
+with vector carry kernels those kernels start at 32 columns. The portable
+carry interleaves four serial chains and uses one chain below 16 columns.
 
 On little-endian AArch64 with NEON, on x86-64 with AVX2 or AVX-512F and on Wasm, large
 encoding can instead use a
@@ -188,10 +271,11 @@ On NEON the NTT decoder overtakes batched decoding before Karatsuba does.
 
 | Target | Selected operations | Source layout |
 | --- | --- | --- |
-| Little-endian AArch64 + NEON | Matrix parsing/panels and character packing; fixed encoders; NTT butterflies, pointwise products and CRT | `matrix/neon.rs`, `encode/matrix/neon.rs`, `ntt/neon.rs` |
-| x86-64 SSE4.1 / AVX2 | Matrix panels; AVX2 Matrix parsing; AVX2 fixed 64-byte encoding; target-feature Rust NTT wrappers | `matrix/x86.rs`, `encode/matrix/x86.rs`, `ntt/x86.rs` |
-| x86-64 AVX-512 | Native NTT; VBMI fixed 64-byte encoding; IFMA radix-`2^52` schoolbook leaves | `ntt/avx512.rs`, `encode/matrix/x86.rs`, `mul_ifma/avx512.rs` |
-| Wasm with `simd128` | Matrix parsing/panels; fixed 64-byte column sums and characters; NTT butterflies, pointwise products and CRT | `matrix/wasm.rs`, `encode/matrix/wasm.rs`, `ntt/wasm.rs` |
+| Little-endian AArch64 + NEON | Matrix parsing, panels and character packing, fixed encoders, stack products, carries and characters, NTT butterflies, pointwise products and CRT | `matrix/neon.rs`, `encode/matrix/neon.rs`, `encode/stack/neon.rs`, `ntt/neon.rs` |
+| x86-64 SSE2 / SSE4.1 | SSE2 stack products, SSE4.1 Matrix panels | `encode/stack/sse2.rs`, `matrix/x86.rs` |
+| x86-64 AVX2 | Matrix parsing and panels, fixed 64-byte encoding, stack products, carries and characters, target-feature Rust NTT wrappers | `matrix/x86.rs`, `encode/matrix/x86.rs`, `encode/stack/avx2.rs`, `ntt/x86.rs` |
+| x86-64 AVX-512 | Native NTT, stack products with or without IFMA, VBMI fixed 64-byte encoding, IFMA radix-`2^52` schoolbook leaves and stack carries, IFMA + VBMI stack character packing | `ntt/avx512.rs`, `encode/matrix/x86.rs`, `mul_ifma/avx512.rs`, `encode/stack/ifma.rs` |
+| Wasm with `simd128` | Matrix parsing and panels, fixed 64-byte column sums and characters, NTT butterflies, pointwise products and CRT | `matrix/wasm.rs`, `encode/matrix/wasm.rs`, `ntt/wasm.rs` |
 | Scalar Wasm and other targets | Portable kernels; LLVM may vectorize them when the target permits it | Shared portable modules |
 
 On x86, runtime checks guard the required ISA combinations. With `std`, detection
@@ -219,11 +303,11 @@ tradeoffs; see [performance](docs/performance.md).
 
 Dispatch calls one `#[target_feature]` function per kernel. The vector code it runs
 is inlined into it, or kept in functions that have those features themselves (cold
-paths and kernels selected by pointer). Code on vectors therefore uses
-`#[inline(always)]` functions and explicit arrays, not `core` array and iterator
-adapters, nor closures outside `#[target_feature]` functions: those compile without
-the caller's target features, so a copy that LLVM keeps out of line turns each
-intrinsic into a call. CI checks every out-of-line crate function against
+paths and kernels selected by pointer). Vector helpers generally use
+`#[inline(always)]` and explicit arrays. The rolling products use fixed-size
+array construction to shift live accumulators. Check that these helpers inline
+because a closure compiled without the caller's target features can introduce
+a call for each intrinsic. CI checks every out-of-line crate function against
 `scripts/check_simd_inlining.txt`
 ([CORRECTNESS.md](CORRECTNESS.md#tests-and-independent-references)).
 
@@ -240,8 +324,10 @@ Without `alloc`, conversion makes no allocator calls on cold, warm, success or e
 general-size conversion remains quadratic. Fixed tables have a combined
 reference layout of 1968 bytes; emitted binary bytes can differ.
 The default medium stack encoder adds 1316 bytes of compile-time power constants
-(`256^64` through `256^512`) and uses out-of-line stack frames of about 3.1 KiB
-(through 512 bytes) and 13.4 KiB (513–4096 bytes) with zero heap allocation.
+(`256^64` through `256^512`). Its main conversion arrays occupy 2,816 bytes
+through 512 input bytes and 12,632 bytes for 513–4096 bytes, with zero heap
+allocation. Recursive calls, spills and leaf temporaries such as the IFMA
+kernel's 512-byte padded input are additional.
 `.into_array::<N>()` constructs an `N`-byte local result. General Matrix uses about
 30 KiB encoder / 14 KiB decoder stack; recursive encoder leaves add about 8 KiB.
 These are source estimates, not measured stack high-water marks.

@@ -144,25 +144,66 @@ pub(super) fn digits(cols: &[u64], out: &mut [[u8; 4]]) {
     }
 }
 
+/// Format four columns into bytes from the three independent quotients.
+/// For `q[j] = floor(c / 58^j)`, the digits are `q[j] - 58*q[j+1]`.
+/// Packed least-significant first, these telescope into
+/// `c + 198*(q[1] + 256*q[2] + 65536*q[3])`.
+#[cfg(any(all(feature = "alloc", not(feature = "cache")), test, kani))]
+#[inline(always)]
+fn packed(c: uint32x4_t, table: uint8x16x4_t, reverse: uint8x16_t) -> uint8x16_t {
+    const fn reciprocal(d: u64, bits: u32) -> i32 {
+        // Rounding up adds less than c/2^bits < 1/d to the result.
+        let scale = 1u64 << bits;
+        assert!(COL_BASE * d < scale && scale.div_ceil(d) <= i32::MAX as u64);
+        scale.div_ceil(d) as i32
+    }
+    // SAFETY: NEON is enabled at compile time. The three high multiplies
+    // use positive signed operands so doubling cannot saturate. The low
+    // 32 bits of the final sum hold four base-58 digits, each below 58.
+    unsafe {
+        let v = vreinterpretq_s32_u32(c);
+        let q1 = vreinterpretq_u32_s32(vqdmulhq_n_s32(v, const { reciprocal(58, 31) }));
+        let q2 = vshrq_n_u32::<5>(vreinterpretq_u32_s32(vqdmulhq_n_s32(
+            v,
+            const { reciprocal(58 * 58, 36) },
+        )));
+        let q3 = vshrq_n_u32::<11>(vreinterpretq_u32_s32(vqdmulhq_n_s32(
+            v,
+            const { reciprocal(58 * 58 * 58, 42) },
+        )));
+        let lo = vmlaq_n_u32(c, q1, 198);
+        let hi = vmlaq_n_u32(lo, q2, 198 << 8);
+        let d = vmlaq_n_u32(hi, q3, 198 << 16);
+        vqtbl1q_u8(vqtbl4q_u8(table, vreinterpretq_u8_u32(d)), reverse)
+    }
+}
+
 /// Like [`digits`], taking carried `u32` columns directly.
 #[cfg(any(all(feature = "alloc", not(feature = "cache")), test, kani))]
 pub(crate) fn digits_u32(cols: &[u32], out: &mut [[u8; 4]]) {
     assert_eq!(cols.len(), out.len());
     let n = cols.len();
-    let (quads, rest) = (n / 4, n % 4);
-    // SAFETY: NEON is enabled at compile time (cfg on the module). Step `g < quads` reads
-    // `cols[n - 4 (g + 1)..n - 4 g]` and writes `out[4 g..4 g + 4]`: in bounds as
-    // `out.len() == n`.
+    if n < 4 {
+        for (o, &c) in out.iter_mut().zip(cols.iter().rev()) {
+            *o = four_digits(u64::from(c));
+        }
+        return;
+    }
+    // SAFETY: NEON is enabled at compile time. The loop reads
+    // cols[n-4-i..n-i] and writes out[i..i+4]. The final window overlaps
+    // by at most three columns and writes the same bytes a second time.
     unsafe {
         let table = vld1q_u8_x4(TABLE.as_ptr());
-        let reverse = vld1q_u8(REVERSE.as_ptr());
-        for g in 0..quads {
-            let v = vld1q_u32(cols.as_ptr().add(n - 4 * (g + 1)));
-            vst1q_u8(out.as_mut_ptr().add(4 * g).cast(), chars(v, table, reverse));
+        let reverse = vld1q_u8([15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0].as_ptr());
+        let mut i = 0;
+        loop {
+            let v = vld1q_u32(cols.as_ptr().add(n - 4 - i));
+            vst1q_u8(out.as_mut_ptr().add(i).cast(), packed(v, table, reverse));
+            if i == n - 4 {
+                break;
+            }
+            i = (i + 4).min(n - 4);
         }
-    }
-    for (o, &c) in out[4 * quads..].iter_mut().zip(cols[..rest].iter().rev()) {
-        *o = four_digits(c as u64);
     }
 }
 
@@ -221,6 +262,29 @@ mod tests {
                 digits(&cols, &mut got);
                 assert_eq!(got, want, "{n} columns from {start}");
             }
+        }
+    }
+
+    #[test]
+    fn packed_columns() {
+        let mut cols = [0u32; 16];
+        let mut got = [[0xffu8; 4]; 18];
+        for first in (0..COL_BASE as u32).step_by(16) {
+            for (i, v) in cols.iter_mut().enumerate() {
+                *v = first + i as u32;
+            }
+            digits_u32(&cols, &mut got[1..17]);
+            for (&v, &bytes) in cols.iter().rev().zip(&got[1..17]) {
+                assert_eq!(bytes, four_digits(u64::from(v)), "{v}");
+            }
+        }
+        for len in 0..=16 {
+            got.fill([0xff; 4]);
+            digits_u32(&cols[..len], &mut got[1..1 + len]);
+            for (&v, &bytes) in cols[..len].iter().rev().zip(&got[1..]) {
+                assert_eq!(bytes, four_digits(u64::from(v)), "len={len}");
+            }
+            assert_eq!([got[0], got[1 + len]], [[0xff; 4]; 2]);
         }
     }
 

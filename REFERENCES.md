@@ -55,6 +55,20 @@ are listed below. Some source provenance remains unresolved; see the final secti
   [Karatsuba](https://gmplib.org/manual/Karatsuba-Multiplication).
   GMP is not a runtime dependency. Its library has
   [LGPLv3-or-later / GPLv2-or-later terms](https://gmplib.org/manual/Copying).
+- **Overlapping polynomial products.** Jean-Guillaume Dumas and Bruno Grenet,
+  [In-place accumulation of fast multiplication formulae](https://arxiv.org/abs/2307.12712v3),
+  §5.1, give an accumulating Karatsuba schedule using differences of operand
+  halves. The [stack encoder](src/encode/stack.rs) uses read-only operands,
+  the product of sums and a saved difference of output blocks. The paper was
+  consulted for comparison after deriving this schedule.
+- **SIMD digit extraction.** Jaël Champagne Gareau and Daniel Lemire,
+  [Converting an Integer to a Decimal String in Under Two Nanoseconds](https://arxiv.org/abs/2604.26019v2),
+  §§4–5, and Daniel Lemire, Colin Bartlett and Owen Kaser,
+  [Integer Division by Constants: Optimal Bounds](https://arxiv.org/abs/2012.12369v3),
+  §§4–5, describe IFMA extraction and bounded reciprocal division.
+  The [base-58 kernels](src/encode/stack/ifma.rs) use local bounds for
+  two carry estimates and a four-digit packing identity. The byte lookup
+  uses the same VBMI technique as the fixed encoder.
 
 ## Dependencies, oracles and comparators
 

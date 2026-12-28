@@ -172,8 +172,16 @@ faster_base58::encode::matrix::x86::encode_64_vbmi
 
 [x86_64 !cache]
 faster_base58::encode::matrix::x86::columns_64
-faster_base58::encode::stack::poly_schoolbook_avx2
+faster_base58::encode::matrix::x86::digits_u32
+faster_base58::encode::stack::avx2::carry
+faster_base58::encode::stack::avx2::product
+faster_base58::encode::stack::ifma::carry
+faster_base58::encode::stack::ifma::digits
+faster_base58::encode::stack::ifma::product::<4>
+faster_base58::encode::stack::ifma::product::<7>
 faster_base58::encode::stack::poly_schoolbook_avx512
+faster_base58::encode::stack::sse2::stripe::<false>
+faster_base58::encode::stack::sse2::stripe::<true>
 # Karatsuba decoding, which NEON builds do not reach.
 faster_base58::common::values
 faster_base58::dc::dc::<faster_base58::dc::horner::HornerLeaf, faster_base58::dc::Karatsuba>
@@ -229,6 +237,8 @@ faster_base58::encode::matrix::neon::carry_cold
 
 [aarch64 !cache]
 faster_base58::encode::matrix::neon::columns_64
+faster_base58::encode::stack::neon::carry
+faster_base58::encode::stack::neon::stripe::<false>
 
 [aarch64 cache]
 faster_base58::dc::dc::<faster_base58::dc::matrix_leaf::MatrixLeaf, faster_base58::ntt::Ntt>
