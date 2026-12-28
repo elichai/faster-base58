@@ -157,11 +157,16 @@ carry interleaves four serial chains and uses one chain below 16 columns.
 On little-endian AArch64 with NEON, on x86-64 with AVX2 or AVX-512F and on Wasm, large
 encoding can instead use a
 [multiplication tree in base `58^5`](src/ntt/radix.rs). It splits at byte
-boundaries into leaves of up to 64 bytes and combines `hi * 256^k + lo`, avoiding
-reciprocals and division at each node. Leaves reuse the fixed 64-byte base-`58^4`
-matrix kernel (`columns_64`) and repack every 5 base-`58^4` columns (20 Base58
-digits) into 4 base-`58^5` digits with independent 32-bit constant divisions. Three NTT
-primes recover the digit products; the shared vectorized three-prime Garner kernel
+boundaries and combines `hi * 256^k + lo`, avoiding reciprocals and division
+at each node. Without `cache`, the leaf cap is 2,048 bytes on x86-64 and
+scalar Wasm, and 1,024 bytes on Wasm SIMD128. Other configurations use 64
+bytes. The fixed matrix kernel handles full 64-byte blocks. Larger leaves
+use the stack encoder's base-`58^4` products. Five words hold the same 20
+digits as four base-`58^5` words. Each output word draws from at most two
+adjacent inputs. Only the last incomplete group can need trimming because
+the fifth word of a complete final group is significant.
+
+Three NTT primes recover the digit products. The shared vectorized three-prime Garner kernel
 (`Kernels::garner`) and one `u64` carry pass (splitting `q1 * q2` by `58^5` so no
 `u128` division is needed) also add `lo`. Products use the same negacyclic/cyclic
 [`Plan`](src/ntt/mod.rs) pieces as general NTT multiplication, keeping transform
@@ -177,13 +182,19 @@ it. Power digits share one backing vector; lower prepared spectra share another.
 top power is transformed in arithmetic scratch when used at the root, so it needs no
 stored spectrum. Seed bytes, power metadata and schoolbook tiles stay on the stack,
 including for sparse, unbalanced products. All owners are dropped on return.
-This route requires more than 3072 significant bytes (on AVX-512F, 27 KiB; on
-AVX2 without AVX-512F, 16 KiB; on Wasm with `simd128`, 768) and a root transform
-within `2^MAX_LOG` points (roughly 30 MiB of significant input). No separate
-utilization-fraction fallback is needed because `Plan` eliminates heavy padding.
-On Wasm the default encoder's NTT threshold equals the route's minimum, while native
-builds enter NTT above 4096 significant bytes (after the stack-only medium encoder).
-On Zen 5 the division tree with IFMA Karatsuba products is faster up to about 26 KiB.
+
+The root transform must fit within `2^MAX_LOG` points (roughly 30 MiB of
+significant input). Once the public encoder selects NTT, the multiplication
+tree requires more significant bytes than the cutoff below. Native builds
+without `cache` use the stack encoder through 4,096 bytes.
+
+| Backend | Without `cache` | With `cache` |
+| --- | ---: | ---: |
+| x86-64 AVX-512F | 8 KiB | 27 KiB |
+| x86-64 AVX2 without AVX-512F | 4 KiB | 16 KiB |
+| Wasm SIMD128 | 768 B | 768 B |
+| Scalar Wasm and AArch64 NEON | 3 KiB | 3 KiB |
+
 Inputs above the transform limit, x86 CPUs without AVX2 or AVX-512F and other targets
 keep the division tree. The carry pass runs four interleaved chains over quarters of
 the digits, then adds each quarter's carry into the next.
@@ -333,8 +344,11 @@ Before a 512-byte fold, the prefix covers at most 3,584 input bytes and fits
 in 1,224 of the accumulator's 1,400 base-`58^4` digits. The incoming block
 uses the last 176 slots. The first product consumes its significant digits
 before any write to the accumulator. For the large base-`58^5` encoder,
-the 32 MiB input cap and 64-byte leaves bound the depth at 19 splits,
-so 19 stack slots suffice for the powers and their spectrum references.
+ceiling-halving the 32 MiB input cap gives 19, 15 or 14 power slots with
+64, 1,024 or 2,048-byte leaves respectively. A seed for a leaf of `k` bytes
+uses a leading one followed by `k` zeros. Its buffer lives in a separate
+frame that returns before recursive conversion. A large leaf calls the
+medium converter once, so recursion never nests two medium accumulators.
 
 `.into_array::<N>()` constructs an `N`-byte local result. General Matrix uses about
 30 KiB encoder / 14 KiB decoder stack; recursive encoder leaves add about 8 KiB.
