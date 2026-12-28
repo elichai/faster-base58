@@ -76,6 +76,31 @@ pub(crate) fn split_zeros(input: &[u8]) -> (usize, &[u8]) {
 }
 
 /// The ten characters of a limb below [`BASE`], most significant first.
+#[cfg(target_family = "wasm")]
+fn ten_digits(y: u64) -> [u8; 10] {
+    debug_assert!(y < BASE);
+    // The fixed-point formatter calls __multi3 on Wasm. Split at six
+    // digits so each outer four-digit group fits in u32 (58^4 < 2^24).
+    const PAIR: u64 = 58 * 58;
+    let high = (y / PAIR.pow(3)) as u32;
+    let low = y % PAIR.pow(3);
+    let bottom = (low % PAIR.pow(2)) as u32;
+    let p = PAIR as u32;
+    let parts = [
+        high / p,
+        high % p,
+        (low / PAIR.pow(2)) as u32,
+        bottom / p,
+        bottom % p,
+    ];
+    let mut digits = [0; 10];
+    for (dst, index) in digits.as_chunks_mut::<2>().0.iter_mut().zip(parts) {
+        *dst = matrix::CHAR_PAIRS[index as usize];
+    }
+    digits
+}
+
+#[cfg(not(target_family = "wasm"))]
 fn ten_digits(y: u64) -> [u8; 10] {
     debug_assert!(y < BASE);
     const PAIR: u64 = 58 * 58;

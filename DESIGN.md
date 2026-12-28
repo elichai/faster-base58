@@ -54,7 +54,11 @@ subtraction after adding the carry therefore corrects both sources of excess.
 The quotient estimate and residual are independent of the incoming carry.
 
 The [ten-character formatter](src/encode/mod.rs) emits five pairs in radix
-`P = 58^2`. It approximates `y / P^4` from above with 48 fractional bits.
+`P = 58^2`. On Wasm it splits at `P^3`, then divides the remainder by `P^2`.
+The outer four-digit groups fit in `u32` and the middle pair is a single
+table index. This avoids a wide multiplication helper call.
+
+Other targets approximate `y / P^4` from above with 48 fractional bits.
 The initial error is less than `2 / 2^48`. Since `P^4 < 2^47`, the represented
 value times `P^4` is in `[y, y + 1)`. Its five integer digits in radix `P` are
 therefore exact. Each step looks up the integer part in the pair table and
