@@ -41,6 +41,8 @@ pub(crate) use kernels::{
     fold_sub, forward, forward_nega, garner, halves, inverse, inverse_nega, load, pair, pointwise,
     square,
 };
+#[cfg(any(test, all(target_arch = "x86_64", target_feature = "sse2")))]
+pub(crate) use kernels::{small_forward, small_inverse};
 
 /// Cache-blocking chunk size in elements (16 KiB of `i32`s) for CT/GS transforms.
 /// Once a sub-block reaches this size, all inner stages run depth-first while the block

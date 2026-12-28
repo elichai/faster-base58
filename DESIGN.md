@@ -153,6 +153,14 @@ transforms; cyclic/negacyclic pieces reduce padding. Negacyclic transforms
 shorten some reciprocal work. The `2^23`-point transform cap supports the
 coefficient bounds; larger products split. It is not an input limit.
 
+The AVX-512F kernels handle transforms shorter than 32 elements with a
+[single portable chunk](src/ntt/portable/kernels.rs). There are no outer
+stages. The initial block index is zero for cyclic transforms and one for
+negacyclic transforms. Forward CT starts at stage zero with distance `n/2`.
+Inverse GS uses the same block index and starts at distance one. All roots
+fit in the low twiddle table, keeping the portable driver's 16 KiB local
+twiddle buffer out of the AVX-512F call frame.
+
 ## Automatic selection
 
 Crossovers are tuning choices, not input limits. After the tiny and fixed routes,
