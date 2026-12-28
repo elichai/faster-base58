@@ -751,7 +751,7 @@ jobs:
           --test no_alloc --test tiny_inputs --test public_properties --test bitcoin_core
           --lcov --output-path no-alloc.lcov
           --ignore-filename-regex '/(registry|rustc|rustlib)/|/fuzz/|/tests/'
-      - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+      - uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           use_oidc: true
           files: ${{ matrix.no_alloc && 'proptests.lcov,no-alloc.lcov' || 'proptests.lcov' }}
