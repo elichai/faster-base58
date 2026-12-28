@@ -234,8 +234,13 @@ fn encode_value(
             &owned.tw
         }
     };
+    // The seed fits in leaf_cap digits. Each square at most doubles that
+    // length, so a subtree with i levels fits in leaf_cap << i slots.
+    let leaf_cap = power_capacity(unit);
+    let root_cap = leaf_cap << levels;
     // Product slots need their untrimmed length, even when the power loses a digit.
-    let storage_len = power_capacity(unit)
+    let storage_len = root_cap
+        + leaf_cap
         + (1..levels)
             .map(|i| 2 * power_capacity(unit << (i - 1)))
             .sum::<usize>();
@@ -250,30 +255,30 @@ fn encode_value(
         .sum::<usize>();
     let child_work = if levels >= 2 {
         let plan = Plan::for_points(2 * power_capacity(unit << (levels - 2)));
-        (3 * plan.width(), plan.max_piece())
+        3 * plan.width()
     } else {
-        (0, 0)
+        0
     };
     let root_bytes = unit << (levels - 1);
     let root_plan =
         Plan::for_points(power_capacity(x.len() - root_bytes) + power_capacity(root_bytes));
-    let root_work = (3 * root_plan.width(), root_plan.max_piece());
+    let root_work = 3 * root_plan.width() + root_plan.max_piece();
     // Children and power squares fit `child_work`. After both root children finish,
     // their spectra are dropped and the whole arena serves the root product.
-    let mut arena =
-        vec![0; (spectrum_len + child_work.0 + child_work.1).max(root_work.0 + root_work.1)];
+    let mut arena = vec![0; (spectrum_len + child_work).max(root_work)];
     let (spectra, work) = arena.split_at_mut(spectrum_len);
-    let (residues, tmp) = work.split_at_mut(child_work.0);
     let mut arithmetic = Arithmetic {
         kernels,
         tw,
-        residues,
-        tmp: &mut tmp[..child_work.1],
+        work: &mut work[..child_work],
     };
     let mut powers = [Power::default(); crate::dc::MAX_LEVELS];
     let mut storage = vec![0; storage_len];
     let mut spectrum_storage = spectra;
-    let (seed, mut remaining) = storage.split_at_mut(power_capacity(unit));
+    // Put the result first. Truncation leaves power storage in the
+    // vector's capacity until the caller finishes writing the output.
+    let (digits_out, power_storage) = storage.split_at_mut(root_cap);
+    let (seed, mut remaining) = power_storage.split_at_mut(leaf_cap);
     // Seed P_0 = 256^unit; each square below constructs P_i = 256^(unit * 2^i).
     // The compile-time bounds above imply every P_i has at least ten digits.
     let mut bytes = [0; LEAF_BYTES + 1];
@@ -305,30 +310,25 @@ fn encode_value(
         }
     }
     let powers = &powers[..levels];
-    let leaf_cap = power_capacity(unit);
-    let half = inplace_capacity(leaf_cap, &powers[..levels - 1]);
-    let root_cap = inplace_capacity(leaf_cap, powers);
-    let mut digits = vec![0; root_cap];
+    let half = root_cap / 2;
     let (root, smaller) = powers.split_last().expect("levels is nonzero");
     let power = root.digits;
     // Repeated ceiling-halving gives unit = ceil(x.len() / 2^levels).
     // Minimality of levels gives root.bytes < x.len() <= 2 * root.bytes.
     // The symbolic root harness checks this for the entire layout byte domain.
     let (hi, lo) = x.split_at(split_high_bytes(x.len(), root.bytes));
-    let (lo_buf, hi_buf) = digits.split_at_mut(half);
+    let (lo_buf, hi_buf) = digits_out.split_at_mut(half);
     let hi_len = convert(hi, smaller, leaf_cap, &mut arithmetic, hi_buf);
     let lo_len = convert(lo, smaller, leaf_cap, &mut arithmetic, lo_buf);
     let Arithmetic { kernels, tw, .. } = arithmetic;
-    let (residues, tmp) = arena.split_at_mut(root_work.0);
     let mut arithmetic = Arithmetic {
         kernels,
         tw,
-        residues,
-        tmp: &mut tmp[..root_work.1],
+        work: &mut arena[..root_work],
     };
-    let len = arithmetic.multiply_add_inplace(&mut digits, half, hi_len, power, lo_len, None);
-    digits.truncate(len);
-    Some(Ok(digits))
+    let len = arithmetic.multiply_add_inplace(digits_out, half, hi_len, power, lo_len, None);
+    storage.truncate(len);
+    Some(Ok(storage))
 }
 
 #[derive(Clone, Copy)]
@@ -347,8 +347,8 @@ struct Power<'a, 's> {
 struct Arithmetic<'a, 'w> {
     kernels: Kernels,
     tw: &'a [Twiddles],
-    residues: &'w mut [i32],
-    tmp: &'w mut [i32],
+    // Three residue arrays followed by any temporary transform space.
+    work: &'w mut [i32],
 }
 
 impl Arithmetic<'_, '_> {
@@ -497,8 +497,7 @@ impl Arithmetic<'_, '_> {
                 {
                     (ideal, Some(spec))
                 } else if 2 * spec.plan.width() < 3 * ideal.width()
-                    && 3 * spec.plan.width() <= self.residues.len()
-                    && spec.plan.max_piece() <= self.tmp.len()
+                    && 3 * spec.plan.width() <= self.work.len()
                 {
                     (spec.plan, Some(spec))
                 } else {
@@ -508,8 +507,13 @@ impl Arithmetic<'_, '_> {
             _ => (ideal, None),
         };
         let width = plan.width();
-        let r = &mut self.residues[..3 * width];
-        let tmp = &mut self.tmp[..plan.max_piece()];
+        // Squares and prepared products use just the residues. Every child
+        // reaching this path has a prepared power of width S covering len,
+        // since THRESHOLD <= hi_len <= b.len(). If a shorter, incompatible
+        // plan falls back to transforming b, 2*S >= 3*width. Its largest
+        // piece fits in the spare 3*(S - width) slots. The unprepared root
+        // reserves its own extra piece. Slice tmp only for those two cases.
+        let (r, tmp) = self.work.split_at_mut(3 * width);
         let tw = self.tw.first_chunk::<3>().expect("three transform primes");
         let (r1, rest) = r.split_at_mut(width);
         let (r2, r3) = rest.split_at_mut(width);
@@ -528,6 +532,7 @@ impl Arithmetic<'_, '_> {
                 } else if let Some(f) = f {
                     (self.kernels.pointwise)(r, f, p);
                 } else {
+                    let tmp = &mut tmp[..n];
                     load(tmp, b);
                     (self.kernels.forward)(tmp, p, tw);
                     (self.kernels.pointwise)(r, tmp, p);
@@ -601,7 +606,7 @@ impl Arithmetic<'_, '_> {
 
     fn ntt_finish(&mut self, width: usize, out: &mut [u32], add_len: usize) {
         let len = out.len();
-        let (r1, rest) = self.residues[..3 * width].split_at_mut(width);
+        let (r1, rest) = self.work[..3 * width].split_at_mut(width);
         let (r2, r3) = rest.split_at_mut(width);
         let g = len.next_multiple_of(4);
         (self.kernels.garner)([&mut r1[..g], &mut r2[..g], &mut r3[..g]]);
@@ -906,12 +911,6 @@ fn leaf_scalar_into(bytes: &[u8], out: &mut [u32]) -> usize {
     len
 }
 
-fn inplace_capacity(leaf_cap: usize, powers: &[Power<'_, '_>]) -> usize {
-    powers
-        .iter()
-        .fold(leaf_cap, |cap, p| (2 * cap).max(2 * p.digits.len()))
-}
-
 /// Length of the high half of a nonempty radix split, shared by the root and
 /// recursive conversion. Its caller supplies a power for `k` bytes with
 /// `k < bytes <= 2 * k`; subtracting `k` leaves both children at most `k` bytes.
@@ -953,7 +952,8 @@ fn convert(
     let (hi, lo) = x.split_at(high_bytes);
     // Place `lo` in `out[..half]` and `hi` in `out[half..]` so both children share
     // `out` with no separate scratch buffer.
-    let half = inplace_capacity(leaf_cap, smaller);
+    let half = leaf_cap << smaller.len();
+    debug_assert!(p.digits.len() <= half);
     let (lo_buf, hi_buf) = out.split_at_mut(half);
     let hi_len = convert(hi, smaller, leaf_cap, arithmetic, hi_buf);
     let lo_len = convert(lo, smaller, leaf_cap, arithmetic, lo_buf);
@@ -1320,12 +1320,10 @@ mod tests {
         for kernels in [Kernels::best(), Kernels::portable()] {
             let tables = Tables::new(11);
             let mut work = vec![0; 4 << 11];
-            let (residues, tmp) = work.split_at_mut(3 << 11);
             let mut arithmetic = Arithmetic {
                 kernels,
                 tw: &tables.tw,
-                residues,
-                tmp,
+                work: &mut work,
             };
             // Covers cyclic, 1-negacyclic, and 2-negacyclic plans, plus mismatched
             // `a.len() < b.len()` shapes that exercise cyclic-prefix reuse, cyclic
@@ -1374,14 +1372,21 @@ mod tests {
                     assert_eq!(arithmetic.multiply(&a, &b, None), want, "length {n}x{m}");
                     let mut spectrum = vec![0; 3 * Plan::for_points(2 * b.len()).width()];
                     let fb = arithmetic.prepare(&b, &mut spectrum);
+                    // Give prepared products exactly the child budget. This
+                    // includes shorter plans that must transform b afresh.
+                    let mut child = Arithmetic {
+                        kernels,
+                        tw: &tables.tw,
+                        work: &mut arithmetic.work[..3 * fb.plan.width()],
+                    };
                     assert_eq!(
-                        arithmetic.multiply(&a, &b, Some(fb)),
+                        child.multiply(&a, &b, Some(fb)),
                         want,
                         "prepared length {n}x{m}"
                     );
                     let square: Vec<u32> = (&value(&b) * &value(&b)).to_digits_asc(&BASE);
                     assert_eq!(
-                        arithmetic.multiply(&b, &b, Some(fb)),
+                        child.multiply(&b, &b, Some(fb)),
                         square,
                         "square length {m}"
                     );
@@ -1417,12 +1422,10 @@ mod tests {
         let mut rng = Xoshiro256PlusPlus::seed_from_u64(5806);
         let tables = Tables::new(11);
         let mut work = vec![0; 4 << 11];
-        let (residues, tmp) = work.split_at_mut(3 << 11);
         let mut arithmetic = Arithmetic {
             kernels: Kernels::best(),
             tw: &tables.tw,
-            residues,
-            tmp,
+            work: &mut work,
         };
         let value = |d: &[u32]| Natural::from_digits_asc(&BASE, d.iter().copied()).unwrap();
         for b_len in [2, 16, 31, 32, 64, 65, 128, 257, 600] {
@@ -1491,8 +1494,7 @@ mod tests {
         let mut arithmetic = Arithmetic {
             kernels: Kernels::portable(),
             tw: &[],
-            residues: &mut [],
-            tmp: &mut [],
+            work: &mut [],
         };
         let mut out = [1; 2 * THRESHOLD];
         let b = [1; THRESHOLD - 1];
@@ -1530,14 +1532,13 @@ mod tests {
             let (unit, levels, _) = layout(len).unwrap();
             if levels > 0 {
                 let leaf_cap = power_capacity(unit);
-                let mut cap = leaf_cap;
                 for i in 0..levels {
+                    let cap = leaf_cap << i;
                     let p_cap = power_capacity(unit << i);
                     assert!(
                         cap >= p_cap,
                         "len {len} level {i}: child cap {cap} < power cap {p_cap}"
                     );
-                    cap = (2 * cap).max(2 * p_cap);
                 }
             }
             let all_ff = vec![0xff; len];

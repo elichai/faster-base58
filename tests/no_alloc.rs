@@ -618,12 +618,22 @@ fn no_allocator_calls_on_cold_success_or_error_paths() {
 
 #[cfg(all(
     feature = "alloc",
-    target_arch = "aarch64",
-    target_endian = "little",
-    target_feature = "neon"
+    any(
+        all(target_arch = "x86_64", target_feature = "sse2"),
+        all(
+            target_arch = "aarch64",
+            target_endian = "little",
+            target_feature = "neon"
+        )
+    )
 ))]
 #[test]
 fn large_encoding_does_not_allocate_per_leaf() {
+    // Older x86 CPUs take the division tree, which has different workspaces.
+    #[cfg(target_arch = "x86_64")]
+    if !(std::is_x86_feature_detected!("avx2") || std::is_x86_feature_detected!("avx512f")) {
+        return;
+    }
     for bytes in [1 << 20, 1 << 22] {
         let input = vec![255; bytes];
         let mut output =
@@ -636,15 +646,17 @@ fn large_encoding_does_not_allocate_per_leaf() {
         });
         let peak = PEAK.get();
         let len = result.unwrap();
-        let mib = if bytes == 1 << 20 { 18 } else { 67 };
+        // Both sizes exceed the cache limit. Allow three owned twiddle
+        // tables, one transform arena and one digit/power allocation.
         assert!(
-            peak <= mib * 1024 * 1024,
+            peak <= (bytes * 15 / 2) as isize,
             "large encoding peak: {peak} bytes"
         );
         assert!(
-            calls[0] + calls[1] + calls[2] <= 7,
-            "large encoding allocated per leaf: {calls:?}"
+            calls[0] + calls[1] <= 5,
+            "large encoding requests: {calls:?}"
         );
+        assert_eq!(calls[2], 0, "large encoding reallocated");
         assert_eq!(output[0], 0xA5);
         assert!(output[1 + len..].iter().all(|&c| c == 0xA5));
         let mut decoded = vec![0; input.len()];

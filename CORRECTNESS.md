@@ -76,8 +76,11 @@ Horner leaf parser relies on that invariant; tests that pass invalid input
 directly to this internal helper check its debug assertion only when debug
 assertions are enabled. Public malformed-input tests run in both profiles.
 
-Radix allocation tests bound allocation requests and peak requested live bytes at
-1/4 MiB and guard both ends of the output. A forced owned-NTT case checks one allocation
+On x86-64 with AVX2 or AVX-512F and on little-endian AArch64 NEON, the radix
+allocation test allows five requests, zero reallocations and a peak of 7.5 times
+the input length at 1 MiB and 4 MiB. It also guards both ends of the output.
+Prepared product tests use exactly three residue arrays, including when a shorter
+plan transforms the power again. A forced owned-NTT case checks one allocation
 per prime plus the packed conversion arena, without prepared spectra or reallocations.
 Scratch tests enumerate every plan through the transform limit and retain the
 running workspace maximum, including alignment and recursion requirements.
