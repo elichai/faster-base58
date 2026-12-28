@@ -118,6 +118,7 @@
 //! | `alloc` | Yes | Owned output methods and allocating backends for faster large-input conversion. Does not require `std`. |
 //! | `std` | No | Standard-library support, including runtime CPU detection through `std` on x86-64. Does not enable `alloc`. |
 //! | `check` | No | `Base58Check` configuration and checksum errors through the optional `sha2` dependency. Requires neither `alloc` nor `std`. |
+//! | `constant-time` | No | Experimental fixed-work builder for 32- and 64-byte payloads via `Base58::constant_time`. |
 //! | `cache` | No | Enables `alloc` and `std`; lazily retains bounded matrix and NTT tables across calls. Changes dispatch and retains heap memory for the process lifetime. |
 //! | `compact` | No | Uses fewer x86-64 IFMA kernel widths to reduce linked code, with a size-dependent speed tradeoff. Preserves the API and allocation contracts. |
 //! | `__internals` | No | Enables `alloc` and exposes unstable backend controls for this repository's tests and measurements. Not intended for applications. |
@@ -161,6 +162,8 @@ mod common;
 mod config;
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 mod cpu;
+#[cfg(feature = "constant-time")]
+pub mod ct;
 #[cfg(any(feature = "alloc", test, kani))]
 mod dc;
 mod encode;
@@ -184,6 +187,50 @@ mod mul_ifma;
 mod no_alloc;
 #[cfg(any(feature = "alloc", test, kani))]
 mod ntt;
+#[cfg(all(
+    any(
+        feature = "constant-time",
+        feature = "cache",
+        test,
+        feature = "__internals",
+        kani
+    ),
+    any(
+        all(
+            target_arch = "aarch64",
+            target_endian = "little",
+            target_feature = "neon"
+        ),
+        all(target_arch = "wasm32", target_feature = "simd128")
+    )
+))]
+#[cfg_attr(target_arch = "aarch64", path = "parse_neon.rs")]
+#[cfg_attr(target_arch = "wasm32", path = "parse_wasm.rs")]
+mod parse_simd;
+#[cfg(all(
+    target_arch = "x86_64",
+    target_feature = "sse2",
+    any(
+        feature = "constant-time",
+        feature = "cache",
+        test,
+        feature = "__internals",
+        kani
+    )
+))]
+mod parse_vbmi;
+#[cfg(all(
+    target_arch = "x86_64",
+    target_feature = "sse2",
+    any(
+        feature = "constant-time",
+        feature = "cache",
+        test,
+        feature = "__internals",
+        kani
+    )
+))]
+mod parse_x86;
 #[cfg(test)]
 mod tests;
 #[cfg(kani)]

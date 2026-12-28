@@ -291,6 +291,124 @@ pub(super) fn carry_split<const C: usize, const K: usize>(
     (!serial).then_some(out)
 }
 
+// Fixed-width numeric encoding never inspects the input's leading zeros or the
+// output's leading ones. Dispatch depends only on public CPU features.
+#[cfg(feature = "constant-time")]
+pub(crate) fn encode_ct_32(x: &[u8; 32]) -> [u8; 44] {
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    if crate::cpu::avx2() {
+        // SAFETY: AVX2 was detected above.
+        return unsafe { super::x86::encode_ct_32_avx2(x) };
+    }
+    core::cfg_select! {
+        all(target_arch = "aarch64", target_endian = "little", target_feature = "neon") => {
+            super::neon::encode_ct_32(x)
+        }
+        _ => {
+            let t = portable::cols(x, &TABLE_32);
+            ct_ascii(&carry_ct::<12, 11, 1>(&t))
+        }
+    }
+}
+
+#[cfg(feature = "constant-time")]
+pub(crate) fn encode_ct_64(x: &[u8; 64]) -> [u8; 88] {
+    core::cfg_select! {
+        all(target_arch = "x86_64", target_feature = "sse2") => {
+            super::x86::encode_ct_64(x)
+        }
+        all(target_arch = "aarch64", target_endian = "little", target_feature = "neon") => {
+            super::neon::encode_ct_64(x)
+        }
+        all(target_arch = "wasm32", target_feature = "simd128") => {
+            super::wasm::encode_ct_64(x)
+        }
+        _ => { ct_64_portable(x) }
+    }
+}
+
+#[cfg(all(
+    feature = "constant-time",
+    not(any(
+        all(
+            target_arch = "aarch64",
+            target_endian = "little",
+            target_feature = "neon"
+        ),
+        all(target_arch = "wasm32", target_feature = "simd128")
+    ))
+))]
+pub(super) fn ct_64_portable(x: &[u8; 64]) -> [u8; 88] {
+    ct_ascii(&carry_ct::<24, 22, 4>(&portable::cols(x, &TABLE_64)))
+}
+
+/// Normalize R columns in K independent segments, then always correct every
+/// boundary. K=1 is serial. For a fixed input, t[j] <= A*(B-1), where
+/// A = W*(2^32-1), W <= 16, and B = 58^4. Incoming carries are <= A < B^2.
+/// After correcting the first column, the carry is < B; after the second,
+/// it is at most one. No correction or overflow can require a fallback.
+/// Wrapping arithmetic is exact under these bounds and avoids debug checks
+/// on secret arithmetic.
+#[cfg(feature = "constant-time")]
+#[inline(always)]
+pub(super) fn carry_ct<const C: usize, const R: usize, const K: usize>(t: &[u64; C]) -> [u32; C] {
+    const { assert!(K > 0 && 2 * K <= R && R <= C) };
+    #[cfg(target_arch = "wasm32")]
+    let quotient = |v| crate::ct::split::<COL_BASE>(v).0;
+    #[cfg(not(target_arch = "wasm32"))]
+    let quotient = |v: u64| v / COL_BASE;
+    let start = |s: usize| s * R / K;
+    let mut out = [0; C];
+    let mut carries = [0u64; K];
+    for i in 0..R.div_ceil(K) {
+        for (s, carry) in carries.iter_mut().enumerate() {
+            let j = start(s) + i;
+            if j < start(s + 1) {
+                let v = t[j].wrapping_add(*carry);
+                *carry = quotient(v);
+                out[j] = column(v, *carry as u32);
+            }
+        }
+    }
+    let mut incoming = carries[0];
+    for s in 1..K {
+        let j = start(s);
+        let v = u64::from(out[j]).wrapping_add(incoming);
+        let mut q = quotient(v);
+        out[j] = column(v, q as u32);
+        for digit in &mut out[j + 1..start(s + 1)] {
+            let v = u64::from(*digit).wrapping_add(q);
+            q = u64::from((!ctutils::Choice::from_u64_lt(v, COL_BASE)).to_u8());
+            *digit = column(v, q as u32);
+        }
+        incoming = carries[s].wrapping_add(q);
+    }
+    out
+}
+
+#[cfg(all(
+    feature = "constant-time",
+    not(all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    ))
+))]
+#[inline(always)]
+fn ct_ascii<const C: usize, const L: usize>(cols: &[u32; C]) -> [u8; L] {
+    const { assert!(L.is_multiple_of(4) && L / 4 <= C) };
+    let mut out = [0; L];
+    for (dst, &c) in out
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(cols[..L / 4].iter().rev())
+    {
+        *dst = crate::ct::four_digits(c);
+    }
+    out
+}
+
 /// The number of leading zero bytes of `x`. Requires `N` to be a multiple of 8.
 #[inline(always)]
 pub(super) fn leading_zeros<const N: usize>(x: &[u8; N]) -> usize {
@@ -320,6 +438,20 @@ fn leading_ones(chars: &[u8]) -> usize {
 #[cfg(kani)]
 mod verification {
     use super::*;
+
+    // Induction step for any of the 16-word matrix columns. The second
+    // inequality justifies switching to a one-bit correction after one divide.
+    #[cfg(feature = "constant-time")]
+    #[kani::proof]
+    fn ct_column_bounds() {
+        const A: u64 = 16 * u32::MAX as u64;
+        let (column, incoming, digit): (u64, u64, u64) = kani::any();
+        kani::assume(column <= A * (COL_BASE - 1));
+        kani::assume(incoming <= A);
+        kani::assume(digit < COL_BASE);
+        assert!(column + incoming <= A * COL_BASE);
+        assert!(digit + incoming < COL_BASE * COL_BASE);
+    }
 
     fn bounded_columns() -> ([u64; 4], u128) {
         let t: [u64; 4] = kani::any();

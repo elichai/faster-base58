@@ -120,6 +120,15 @@ on every target. Divide-and-conquer decoding validates the whole input before
 allocation and arithmetic; its Horner leaves check that invariant only in debug
 builds.
 
+On x86-64, `RUSTFLAGS="--cfg vbmi_decode"` opts Matrix decoding into
+the [VBMI parser](src/parse_vbmi.rs) when the existing CPU check finds
+AVX2 and AVX-512F/BW/VL/VBMI. Each 64-byte block indexes two registers
+covering ASCII. The index ignores bit 7, so validation also retains the
+original byte's high bit to reject non-ASCII aliases. A short head is
+left-padded with `1` and writes only its one or two 32-character panels.
+This preserves the AVX2 scratch bound and panel layout. Automatic backend
+thresholds and the generic build's CPU dispatch are unchanged.
+
 Fixed 32/64-byte encoders use the same matrix idea with compile-time tables and
 local sums. Their table type keeps rows first and 16-byte aligned for NEON
 column loads, avoiding sensitivity to incidental constant placement.
@@ -190,7 +199,7 @@ On NEON the NTT decoder overtakes batched decoding before Karatsuba does.
 | --- | --- | --- |
 | Little-endian AArch64 + NEON | Matrix parsing/panels and character packing; fixed encoders; NTT butterflies, pointwise products and CRT | `matrix/neon.rs`, `encode/matrix/neon.rs`, `ntt/neon.rs` |
 | x86-64 SSE4.1 / AVX2 | Matrix panels; AVX2 Matrix parsing; AVX2 fixed 64-byte encoding; target-feature Rust NTT wrappers | `matrix/x86.rs`, `encode/matrix/x86.rs`, `ntt/x86.rs` |
-| x86-64 AVX-512 | Native NTT; VBMI fixed 64-byte encoding; IFMA radix-`2^52` schoolbook leaves | `ntt/avx512.rs`, `encode/matrix/x86.rs`, `mul_ifma/avx512.rs` |
+| x86-64 AVX-512 | Native NTT; VBMI fixed 64-byte encoding and opt-in Matrix parsing; IFMA radix-`2^52` schoolbook leaves | `ntt/avx512.rs`, `encode/matrix/x86.rs`, `mul_ifma/avx512.rs` |
 | Wasm with `simd128` | Matrix parsing/panels; fixed 64-byte column sums and characters; NTT butterflies, pointwise products and CRT | `matrix/wasm.rs`, `encode/matrix/wasm.rs`, `ntt/wasm.rs` |
 | Scalar Wasm and other targets | Portable kernels; LLVM may vectorize them when the target permits it | Shared portable modules |
 
@@ -369,3 +378,17 @@ and increases the chunk count for some operand shapes. The current
 default twelve-width policy; compact needs a separate size/timing cohort. Format,
 API and the no-allocation contract are unchanged; wide12 remains
 the default. Other production architectures do not use these IFMA kernels.
+
+### Fixed-width numeric decoding
+
+The [experimental CT path](docs/constant-time.md) evaluates groups in
+base 58^8. On AVX2, little-endian AArch64 NEON and Wasm SIMD128 it pairs
+two adjacent groups from the matrix parser. SSE4.1 uses the same x86
+class tables on 16-byte blocks. Register shuffles classify bytes without
+a secret memory index. The portable
+version sets each byte's high bit before subtracting ASCII thresholds,
+preventing cross-byte borrow. A separate invalid bit rejects high bytes.
+Even arbitrary input leaves at most 127 per lane. Two digits fit 16 bits,
+four fit 32 bits and eight fit 64 bits. The Horner accumulator discards
+high words only after recording their OR. The bounds also hold for
+invalid text, whose numeric result must never be consumed.

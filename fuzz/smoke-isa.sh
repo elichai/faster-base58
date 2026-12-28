@@ -77,4 +77,16 @@ for smoke_features in check check,cache; do
     done
 done
 
+# CT entry points have a separate Cargo feature. Keep ordinary replays unchanged.
+smoke_features=constant-time
+for smoke_isa in avx2 sse41; do
+    export FASTER_BASE58_FUZZ_MAX_ISA=$smoke_isa
+    replay ct_fixed \
+        "$smoke_seeds/encode_all/pattern-32" \
+        "$smoke_seeds/encode_all/zeros-64" \
+        "$smoke_seeds/decode_all/array-exact-32" \
+        "$smoke_seeds/decode_all/array-exact-64" \
+        "$smoke_seeds/decode_all/malformed-64"
+done
+
 printf 'ISA smoke replay passed; logs: %s\n' "$smoke_logs"

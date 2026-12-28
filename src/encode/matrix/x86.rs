@@ -13,7 +13,7 @@ use crate::BufferTooSmall;
 use crate::common::ALPHABET;
 use crate::encode::max_encoded_len;
 
-/// Fixed 32-byte encoding uses scalar kernels: they beat AVX2 on measured Zen 5.
+/// Ordinary 32-byte encoding uses scalar kernels: they beat AVX2 on measured Zen 5.
 pub(crate) fn encode_fixed_32(x: &[u8; 32], output: &mut [u8]) -> Result<usize, BufferTooSmall> {
     fixed::portable::encode_32_portable(x, output)
 }
@@ -205,6 +205,74 @@ pub(super) fn encode_64_vbmi(x: &[u8; 64], output: &mut [u8]) -> Result<usize, B
     Ok(n)
 }
 
+#[cfg(feature = "constant-time")]
+#[target_feature(enable = "avx2")]
+pub(super) fn encode_ct_32_avx2(x: &[u8; 32]) -> [u8; 44] {
+    let t = cols_avx2_body!(x, &fixed::TABLE_32, 32, 8, 12);
+    let r = fixed::carry_ct::<12, 11, 1>(&t);
+    // Only the low 11 columns are live. Share the 64-byte encoder's
+    // lane order and overlap the final store at the public offset 12.
+    // A zero-extended input to the 64-byte encoder saved code space but
+    // more than doubled the AVX2 latency here. Keep the shorter carry chain.
+    let mut padded = [0; 24];
+    padded[..12].copy_from_slice(&r);
+    let c = lanes(&padded);
+    let mut out = [0; 44];
+    store(
+        out.first_chunk_mut().unwrap(),
+        shift(alphabet(group(c[2], c[3])), 20),
+    );
+    store(
+        out[12..].first_chunk_mut().unwrap(),
+        alphabet(group(c[4], c[5])),
+    );
+    out
+}
+
+// The numeric kernels and register-only alphabet maps are shared with the
+// canonical encoder. Only the carry policy and output stores differ.
+#[cfg(feature = "constant-time")]
+pub(super) fn encode_ct_64(x: &[u8; 64]) -> [u8; 88] {
+    if has_vbmi() {
+        // SAFETY: the CPU has the features required by the VBMI wrapper.
+        return unsafe { encode_ct_64_vbmi(x) };
+    }
+    if crate::cpu::avx2() {
+        // SAFETY: the CPU has AVX2.
+        return unsafe { encode_ct_64_avx2(x) };
+    }
+    fixed::ct_64_portable(x)
+}
+
+#[cfg(feature = "constant-time")]
+#[target_feature(enable = "avx2")]
+fn encode_ct_64_avx2(x: &[u8; 64]) -> [u8; 88] {
+    let t = cols_avx2_body!(x, &TABLE_64, 64, 16, 24);
+    let c = lanes(&fixed::carry_ct::<24, 22, 4>(&t));
+    let d = [group(c[0], c[1]), group(c[2], c[3]), group(c[4], c[5])];
+    let mut out = [0; 88];
+    store(out.first_chunk_mut().unwrap(), shift(alphabet(d[0]), 8));
+    store(out[24..].first_chunk_mut().unwrap(), alphabet(d[1]));
+    store(out[56..].first_chunk_mut().unwrap(), alphabet(d[2]));
+    out
+}
+
+#[cfg(feature = "constant-time")]
+#[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl,avx512vbmi")]
+fn encode_ct_64_vbmi(x: &[u8; 64]) -> [u8; 88] {
+    let t = cols_512_body!(x, &TABLE_64, 64, 16, 24);
+    let c = lanes(&fixed::carry_ct::<24, 22, 4>(&t));
+    let d = [group(c[0], c[1]), group(c[2], c[3]), group(c[4], c[5])];
+    let mut out = [0; 88];
+    store(
+        out.first_chunk_mut().unwrap(),
+        shift_vbmi(alphabet_vbmi(d[0]), 8),
+    );
+    store(out[24..].first_chunk_mut().unwrap(), alphabet_vbmi(d[1]));
+    store(out[56..].first_chunk_mut().unwrap(), alphabet_vbmi(d[2]));
+    out
+}
+
 /// The alphabet in two 32-byte halves, zero past its end.
 const ALPHABET_64: [[u8; 32]; 2] = {
     let mut t = [[0; 32]; 2];
@@ -385,6 +453,35 @@ mod tests {
             eprintln!("no AVX-512 VBMI on this CPU: VBMI kernels not run");
         }
         yes
+    }
+
+    #[cfg(feature = "constant-time")]
+    #[test]
+    fn ct_backends_match_padded_reference() {
+        let mut rng = Xoshiro256PlusPlus::seed_from_u64(58);
+        let mut inputs = fixed::split_fallbacks(&mut rng, 4, 16);
+        inputs.extend([[0; 64], [255; 64]]);
+        inputs.extend((0..256).map(|_| core::array::from_fn(|_| rng.next_u32() as u8)));
+        for x in inputs {
+            let text = bs58::encode(x).into_vec();
+            let mut expected = [b'1'; 88];
+            expected[88 - text.len()..].copy_from_slice(&text);
+            assert_eq!(fixed::ct_64_portable(&x), expected);
+            if crate::cpu::avx2() {
+                let short = x.first_chunk::<32>().unwrap();
+                let text = bs58::encode(short).into_vec();
+                let mut padded = [b'1'; 44];
+                padded[44 - text.len()..].copy_from_slice(&text);
+                // SAFETY: AVX2 detected above.
+                assert_eq!(unsafe { encode_ct_32_avx2(short) }, padded);
+                // SAFETY: AVX2 detected above.
+                assert_eq!(unsafe { encode_ct_64_avx2(&x) }, expected);
+            }
+            if has_vbmi() {
+                // SAFETY: the same feature check guards production dispatch.
+                assert_eq!(unsafe { encode_ct_64_vbmi(&x) }, expected);
+            }
+        }
     }
 
     #[test]

@@ -10,10 +10,10 @@ readme = "README.md"
 keywords = ["base58", "encoding", "no-std", "bitcoin"]
 categories = ["encoding", "no-std", "no-std::no-alloc", "cryptography::cryptocurrencies"]
 include = [
-    "/src/**", "/tests/**/*.rs", "/benches/*.rs",
+    "/src/**", "/tests/**/*.rs", "/benches/*.rs", "/examples/ct_audit.rs",
     "/README.md", "/DESIGN.md", "/CORRECTNESS.md", "/REFERENCES.md", "/LICENSE-*",
     "/assets/graphs/m5-public.svg", "/assets/graphs/gcp-public.svg",
-    "/assets/graphs/wasm-public.svg", "/docs/README.md", "/docs/performance.md",
+    "/assets/graphs/wasm-public.svg", "/docs/README.md", "/docs/performance.md", "/docs/constant-time.md",
 ]
 
 [features]
@@ -21,6 +21,8 @@ default = ["alloc"]
 alloc = []
 std = []
 check = ["dep:sha2"]
+# Experimental fixed-size constant-time conversion API.
+constant-time = ["dep:ctutils"]
 # Opt in to process-wide matrix tables and bounded NTT twiddle retention.
 cache = ["alloc", "std"]
 # Use smaller x86 IFMA windows to reduce linked code.
@@ -30,6 +32,7 @@ __internals = ["alloc"]
 
 [dependencies]
 sha2 = { version = "0.11", optional = true, default-features = false }
+ctutils = { version = "0.4.9", optional = true, default-features = false }
 
 [target.'cfg(target_arch = "x86_64")'.dependencies]
 # Used only without std; Cargo's additive features keep this dependency resolved.
@@ -53,7 +56,7 @@ proptest = "1.9.0"
 proptest = { version = "1.9.0", default-features = false, features = ["std"] }
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)', 'cfg(fuzzing)'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)', 'cfg(fuzzing)', 'cfg(vbmi_decode)'] }
 
 [lints.clippy]
 allow_attributes_without_reason = "warn"
@@ -74,8 +77,12 @@ default-unwind = "1"
 
 # `__internals` would publish unstable docs; `cache` adds no public items.
 [package.metadata.docs.rs]
-features = ["check"]
+features = ["check", "constant-time"]
 rustdoc-args = ["--cfg", "docsrs"]
+
+[[test]]
+name = "constant_time"
+required-features = ["constant-time"]
 
 [[test]]
 name = "properties"
@@ -84,6 +91,10 @@ required-features = ["__internals"]
 [[test]]
 name = "miri"
 required-features = ["__internals"]
+
+[[example]]
+name = "ct_audit"
+required-features = ["constant-time"]
 
 [[bench]]
 name = "decode"
