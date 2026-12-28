@@ -37,6 +37,22 @@ const ENCODERS: &[(&str, usize, Encode)] = &[
     ),
 ];
 
+#[test]
+fn split_zeros_at_every_byte_of_a_word() {
+    for offset in 0..8 {
+        for len in 0..=33 {
+            for zeros in 0..=len {
+                let mut bytes = [0u8; 40];
+                let input = &mut bytes[offset..offset + len];
+                if zeros < len {
+                    input[zeros] = 0x80;
+                }
+                assert_eq!(split_zeros(input), (zeros, &input[zeros..]));
+            }
+        }
+    }
+}
+
 /// Encodes into an ample buffer and checks nothing past the result was written.
 pub(crate) fn encode_vec(f: Encode, data: &[u8]) -> Vec<u8> {
     let mut out = vec![0xAA; max_encoded_len(data.len())];

@@ -6,7 +6,7 @@ use crate::common::{ALPHABET, BASE, store_low_le};
 
 /// Input bytes per limb update. `2^56 < BASE`, which [`Limbs::step`] relies on.
 const STEP: usize = 7;
-const _: () = assert!(1 << (8 * STEP) < BASE);
+const _: () = assert!(BASE < 1 << 59 && (1 << (8 * STEP)) + (1 << 54) < BASE);
 
 /// `floor(2^120 / BASE)`, for [`split`]. Below 2^62.
 const RECIP: u64 = ((1u128 << 120) / BASE as u128) as u64;
@@ -183,17 +183,17 @@ fn store_last(out: &mut [u8], digits: [u8; 10]) {
     }
 }
 
-/// `(y * 2^56 / BASE, y * 2^56 % BASE)` for `y < BASE`. Depends only on `y`, so it is off
-/// the carry chain of a pass.
+/// Split `y * 2^56 = q * BASE + r` for `y < BASE`. Leave `r` unnormalized so the
+/// reciprocal error and the incoming carry share one correction in [`reduce`].
 #[inline(always)]
 pub(super) fn split(y: u64) -> (u64, u64) {
-    // `RECIP` is below `2^120 / BASE` by less than one, and `y < 2^64`, so this is the
-    // quotient or one less.
+    // Rounding the reciprocal down loses at most y / 2^64 in the quotient.
+    // Flooring the product loses less than one more. Thus
+    // 0 <= r < BASE + y * BASE / 2^64 < BASE + 2^54 since BASE < 2^59.
     let q = ((y as u128 * RECIP as u128) >> 64) as u64;
-    // The remainder for `q` is below `2 BASE < 2^64`, so wrapping arithmetic gives it.
+    // The difference fits in u64 even when the two terms wrap.
     let r = (y << 56).wrapping_sub(q.wrapping_mul(BASE));
-    let (d, borrow) = r.overflowing_sub(BASE);
-    if borrow { (q, r) } else { (q + 1, d) }
+    (q, r)
 }
 
 /// `(t % BASE, t / BASE)` for `t < 2 BASE`.
@@ -326,6 +326,31 @@ mod tests {
     use super::*;
     use rand_xoshiro::Xoshiro256PlusPlus;
     use rand_xoshiro::rand_core::{Rng, SeedableRng};
+
+    #[test]
+    fn step_limb_matches_division_at_correction_boundaries() {
+        const SHIFT: u64 = 1 << 56;
+        // At nonzero multiples of 29^10 the estimate leaves a full BASE
+        // to correct. Five steps later, 5*SHIFT < BASE < 6*SHIFT, so
+        // a legal incoming carry can cross the next boundary.
+        for multiple in 0..=1024 {
+            let center = multiple * 29u64.pow(10);
+            for y in [center.saturating_sub(1), center, center + 1, center + 5] {
+                if y >= BASE {
+                    continue;
+                }
+                let product = y as u128 * SHIFT as u128;
+                let boundary = BASE - (product % BASE as u128) as u64;
+                for c in [0, 1, SHIFT - 1, boundary - 1, boundary] {
+                    if c < SHIFT {
+                        let n = product + c as u128;
+                        let expected = ((n % BASE as u128) as u64, (n / BASE as u128) as u64);
+                        assert_eq!(step_limb(y, c), expected, "y={y}, carry={c}");
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn paired_update_matches_sequential() {
@@ -480,8 +505,13 @@ mod verification {
         let y: u64 = kani::any();
         kani::assume(y < BASE);
         let (q, r) = split(y);
+        assert!(r < BASE + (1 << 54));
+        let (r, k) = reduce(r);
         assert!(r < BASE);
-        assert_eq!(q as u128 * BASE as u128 + r as u128, (y as u128) << 56);
+        assert_eq!(
+            (q + k) as u128 * BASE as u128 + r as u128,
+            (y as u128) << 56
+        );
     }
 
     #[kani::proof]
