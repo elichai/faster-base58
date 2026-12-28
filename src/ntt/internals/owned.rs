@@ -13,7 +13,12 @@ use crate::{BufferTooSmall, Error};
 /// Returns [`Error::InvalidCharacter`] for a byte outside the alphabet, or
 /// [`Error::BufferTooSmall`] if `output` cannot hold the decoded bytes.
 pub fn decode_ntt(input: &[u8], output: &mut [u8]) -> Result<usize, Error> {
-    dc::decode_with(input, output, &mut Ntt::new_owned(Kernels::best()))
+    let mut ntt = Ntt {
+        #[cfg(feature = "cache")]
+        force_owned: true,
+        ..Ntt::for_decode(Kernels::best())
+    };
+    dc::decode_with(input, output, &mut ntt)
 }
 
 /// Divide-and-conquer encoding with NTT multiplication. Builds owned twiddle tables
