@@ -170,6 +170,9 @@ fn power_capacity(bytes: usize) -> usize {
 
 // The same conservative byte bound is used by the symbolic split proofs.
 const MAX_BYTES: usize = (1usize << MAX_LOG) * 4;
+// This radix path bounds the input before splitting. The smallest power of
+// two covering ceil(MAX_BYTES / LEAF_BYTES) leaves bounds every split tree.
+const MAX_LEVELS: usize = MAX_BYTES.div_ceil(LEAF_BYTES).next_power_of_two().ilog2() as usize;
 
 fn layout(bytes: usize) -> Option<(usize, usize, usize)> {
     // This conservative byte limit also makes every sizing expression below fit
@@ -270,7 +273,7 @@ fn encode_value(
         residues,
         tmp: &mut tmp[..child_work.1],
     };
-    let mut powers = [Power::default(); crate::dc::MAX_LEVELS];
+    let mut powers = [Power::default(); MAX_LEVELS];
     let mut storage = vec![0; storage_len];
     let mut spectrum_storage = spectra;
     let (seed, mut remaining) = storage.split_at_mut(power_capacity(unit));
@@ -1020,7 +1023,7 @@ mod proofs {
         kani::cover!(bytes == MAX_BYTES, "preliminary cap");
         assert!(unit > LEAF_BYTES / 2 && unit <= LEAF_BYTES);
         assert!(levels > 0 && levels <= MAX_LOG as usize);
-        assert!(levels <= crate::dc::MAX_LEVELS);
+        assert!(levels <= MAX_LEVELS);
         assert!(unit <= usize::MAX >> levels);
         // Characterize ceil(bytes / 2^levels) without symbolic division.
         assert!(((unit - 1) << levels) < bytes && bytes <= (unit << levels));
@@ -1136,6 +1139,11 @@ mod tests {
         assert_eq!(try_encode(0, &[], &mut []), None);
         assert_eq!(encode_with(0, &[], &mut [], Kernels::best()), Some(Ok(0)));
         assert!(layout(usize::MAX).is_none());
+        // The preliminary limit determines how many power slots to reserve.
+        assert_eq!(
+            crate::dc::split_unit_leaf(MAX_BYTES, LEAF_BYTES).1,
+            MAX_LEVELS
+        );
         assert!(layout((1 << MAX_LOG) * 4 + 1).is_none());
         for bytes in [0, 1, 31, 32, 33, 63, 64, 65, 4096, 1 << 20, 1 << 24] {
             if let Some((unit, levels, points)) = layout(bytes) {
