@@ -75,6 +75,14 @@ are not passing tests. Preserve unresolved verification gaps in the guides.
 The README prioritizes M5, generic x86-64 and Wasm results. Keep
 `-C target-cpu=native` comparisons in the performance guide.
 
+## Pull request descriptions
+
+Every PR description must report both benchmark results and changes in linked
+library size. Compare the PR with its base using the same build settings and
+workloads. Show latency or throughput and library size before and after the
+change, including the size delta in bytes. If either comparison is unavailable
+or does not apply, identify it and explain why.
+
 ## Before committing
 
 Run checks appropriate to the change, following [CI.md](CI.md),
