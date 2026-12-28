@@ -83,6 +83,11 @@ workloads. Show latency or throughput and library size before and after the
 change, including the size delta in bytes. If either comparison is unavailable
 or does not apply, identify it and explain why.
 
+List the benchmarks still needed, or state that none remain. For each pending
+run, name the workload, backend, hardware and operating system. NEON changes
+require native benchmarks on macOS with Apple silicon. Keep that run listed
+as pending until measured, even if Linux or emulated checks have passed.
+
 ## Before committing
 
 Run checks appropriate to the change, following [CI.md](CI.md),
