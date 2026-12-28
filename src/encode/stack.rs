@@ -231,7 +231,11 @@ fn encode_staged_medium(
     write_base4(zeros, &acc[..len], output)
 }
 
-#[inline(always)]
+#[cfg_attr(any(target_arch = "x86_64", target_arch = "wasm32"), inline(never))]
+#[cfg_attr(
+    not(any(target_arch = "x86_64", target_arch = "wasm32")),
+    inline(always)
+)]
 fn convert_medium(x: &[u8], acc: &mut [u32; MAX_DIGITS]) -> usize {
     let mut prod = [0u64; 2 * CHUNK_DIGITS + 2];
     let mut hi_carry = [0u64; CHUNK_DIGITS];
@@ -267,6 +271,59 @@ fn convert_medium(x: &[u8], acc: &mut [u32; MAX_DIGITS]) -> usize {
         );
     }
     acc_len
+}
+
+/// Convert a radix-tree leaf or its seed to little-endian base-58^5 words.
+/// Keep the accumulator out of the recursive tree's stack frames.
+#[cfg(all(
+    not(feature = "cache"),
+    any(
+        all(target_arch = "x86_64", target_feature = "sse2"),
+        target_arch = "wasm32"
+    )
+))]
+#[inline(never)]
+pub(crate) fn radix_leaf(x: &[u8], out: &mut [u32]) -> usize {
+    debug_assert!(!x.is_empty() && x.len() <= MAX_BYTES);
+    let mut acc = [0; MAX_DIGITS];
+    let len = convert_medium(x, &mut acc);
+    repack(&acc[..len], out)
+}
+
+/// Five base-58^4 words hold the same 20 digits as four base-58^5 words.
+/// Each output word straddles at most two inputs. A nonzero fifth word
+/// guarantees a nonzero fourth output, so only the padded tail needs trimming.
+#[cfg(all(
+    not(feature = "cache"),
+    any(
+        all(target_arch = "x86_64", target_feature = "sse2"),
+        target_arch = "wasm32"
+    )
+))]
+fn repack(digits: &[u32], out: &mut [u32]) -> usize {
+    let pack5 = |[a, b, c, d, e]: [u32; 5]| -> [u32; 4] {
+        [
+            a + (b % 58) * (BASE as u32),
+            b / 58 + (c % 58u32.pow(2)) * 58u32.pow(3),
+            c / 58u32.pow(2) + (d % 58u32.pow(3)) * 58u32.pow(2),
+            d / 58u32.pow(3) + e * 58,
+        ]
+    };
+    let (whole, tail) = digits.as_chunks::<5>();
+    let mut offset = 0;
+    for &d in whole {
+        out[offset..offset + 4].copy_from_slice(&pack5(d));
+        offset += 4;
+    }
+    if !tail.is_empty() {
+        let mut d = [0; 5];
+        d[..tail.len()].copy_from_slice(tail);
+        let last = pack5(d);
+        let n = last.iter().rposition(|&v| v != 0).map_or(0, |j| j + 1);
+        out[offset..offset + n].copy_from_slice(&last[..n]);
+        offset += n;
+    }
+    offset
 }
 
 /// Converts a block of at most `512` bytes into trimmed base-58^4 digits in `out`.

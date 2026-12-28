@@ -43,6 +43,7 @@ faster_base58::ntt::radix::convert
 faster_base58::ntt::radix::fold_cyclic
 faster_base58::ntt::radix::leaf_into
 faster_base58::ntt::radix::schoolbook_add
+faster_base58::ntt::radix::seed_into
 faster_base58::ntt::tables::fill_dyadic
 faster_base58::ntt::transform
 
@@ -175,11 +176,13 @@ faster_base58::encode::matrix::x86::columns_64
 faster_base58::encode::matrix::x86::digits_u32
 faster_base58::encode::stack::avx2::carry
 faster_base58::encode::stack::avx2::product
+faster_base58::encode::stack::convert_medium
 faster_base58::encode::stack::ifma::carry
 faster_base58::encode::stack::ifma::digits
 faster_base58::encode::stack::ifma::product::<4>
 faster_base58::encode::stack::ifma::product::<7>
 faster_base58::encode::stack::poly_schoolbook_avx512
+faster_base58::encode::stack::radix_leaf
 faster_base58::encode::stack::sse2::stripe::<false>
 faster_base58::encode::stack::sse2::stripe::<true>
 # Karatsuba decoding, which NEON builds do not reach.

@@ -16,7 +16,15 @@ use crate::common::ALPHABET;
 /// Base `58^3` with two primes and the same `Plan` used 40% more digits/points and
 /// measured 1.10-1.30x the time and 1.22-1.51x the peak heap on M5 Pro (12 KiB-4 MiB).
 const BASE: u32 = 58u32.pow(5);
-const LEAF_BYTES: usize = 64;
+// Leave room for the leading byte in the 256^unit seed.
+const LEAF_BYTES: usize = core::cfg_select! {
+    feature = "cache" => 64,
+    all(target_arch = "wasm32", target_feature = "simd128") => 1024,
+    any(all(target_arch = "x86_64", target_feature = "sse2"), target_arch = "wasm32") => 2048,
+    _ => 64,
+};
+#[cfg(not(feature = "cache"))]
+const _: () = assert!(LEAF_BYTES < crate::encode::stack::MAX_BYTES);
 // With at least one split, unit >= LEAF_BYTES / 2 + 1 >= 33. Since
 // BASE^3 < 2^88, BASE^9 < 2^264 <= 256^unit. Every stored power therefore
 // has at least ten significant base-BASE digits. Check the numeric premises
@@ -101,7 +109,13 @@ mod dispatch {
 
     #[cfg(any(test, all(target_arch = "x86_64", target_feature = "sse2")))]
     pub(super) const fn x86_min_bytes(avx512f: bool) -> usize {
-        if avx512f { MIN_BYTES } else { 16 << 10 }
+        if avx512f {
+            MIN_BYTES
+        } else if cfg!(feature = "cache") {
+            16 << 10
+        } else {
+            4 << 10
+        }
     }
 
     pub(super) fn preferred(bytes: usize) -> bool {
@@ -115,15 +129,15 @@ mod dispatch {
         bytes > min_bytes && layout(bytes).is_some()
     }
 
-    /// The smallest input is larger on x86. On Zen 5 (IFMA Karatsuba in the division
-    /// tree, `benches/radix_tune.rs`) this route took 1.23-2.54x the division tree's time
-    /// at 4-16 KiB, and less from about 27 KiB. AVX-512 CPUs without IFMA are not measured.
+    /// The uncached x86 AVX-512 path switches after 8 KiB with larger leaves.
+    /// AVX2 switches after 4 KiB. Cached builds keep the original cutoffs and 64-byte leaves.
     /// On Wasm the encoders' `ENCODE_THRESHOLD` equals this; native builds enter NTT above
     /// 4096 bytes after the stack-only medium encoder. Under V8 (M5) it took 0.97x the
     /// batched time at 768 bytes with `simd128` (0.83x at 896) and 0.97x at 3072 bytes
     /// without (0.84x at 3328); the division tree beats batched encoding only from about
     /// 3 KiB (`simd128`) and 4.3 KiB (scalar).
     pub(in crate::ntt) const MIN_BYTES: usize = core::cfg_select! {
+        all(target_arch = "x86_64", not(feature = "cache")) => 8192,
         target_arch = "x86_64" => 27 << 10,
         all(target_arch = "wasm32", target_feature = "simd128") => 768,
         _ => 3072,
@@ -279,9 +293,7 @@ fn encode_value(
     let (seed, mut remaining) = storage.split_at_mut(power_capacity(unit));
     // Seed P_0 = 256^unit; each square below constructs P_i = 256^(unit * 2^i).
     // The compile-time bounds above imply every P_i has at least ten digits.
-    let mut bytes = [0; LEAF_BYTES + 1];
-    bytes[0] = 1;
-    let len = leaf_into(&bytes[..unit + 1], seed);
+    let len = seed_into(unit, seed);
     let mut digits = &seed[..len];
     for (i, slot_power) in powers[..levels].iter_mut().enumerate() {
         // The top power serves only the root; transforming it in work avoids storing it.
@@ -848,6 +860,14 @@ fn leaf_64_into(x: &[u8; 64], out: &mut [u32]) -> usize {
     len
 }
 
+// Keep the seed buffer off the stack during recursive conversion.
+#[inline(never)]
+fn seed_into(unit: usize, seed: &mut [u32]) -> usize {
+    let mut bytes = [0; LEAF_BYTES + 1];
+    bytes[0] = 1;
+    leaf_into(&bytes[..unit + 1], seed)
+}
+
 /// Converts big-endian `bytes` to trimmed base-58^5 digits in `out`.
 fn leaf_into(bytes: &[u8], out: &mut [u32]) -> usize {
     let mut buf;
@@ -869,6 +889,16 @@ fn leaf_into(bytes: &[u8], out: &mut [u32]) -> usize {
             return len;
         }
         if bytes.len() > 64 {
+            #[cfg(all(
+                not(feature = "cache"),
+                any(
+                    all(target_arch = "x86_64", target_feature = "sse2"),
+                    target_arch = "wasm32"
+                )
+            ))]
+            if bytes.len() <= LEAF_BYTES + 1 {
+                return crate::encode::stack::radix_leaf(bytes, out);
+            }
             return leaf_scalar_into(bytes, out);
         }
         buf = [0u8; 64];
@@ -1156,7 +1186,7 @@ mod tests {
     }
 
     #[test]
-    fn leaf_64_matches_scalar() {
+    fn leaves_and_seed_match_scalar() {
         let mut rng = Xoshiro256PlusPlus::seed_from_u64(0x5806_0064);
         let check_leaf = |data: &[u8]| {
             let cap = power_capacity(data.len());
@@ -1169,7 +1199,29 @@ mod tests {
             assert_eq!(got[0], 0xA5A5_A5A5);
             assert_eq!(got[1 + cap], 0xA5A5_A5A5);
         };
-        for len in 0..=65 {
+        let boundaries = [
+            66,
+            67,
+            127,
+            128,
+            129,
+            255,
+            256,
+            257,
+            511,
+            512,
+            513,
+            1023,
+            1024,
+            1025,
+            1535,
+            1536,
+            1537,
+            LEAF_BYTES - 1,
+            LEAF_BYTES,
+            LEAF_BYTES + 1,
+        ];
+        for len in (0..=65).chain(boundaries) {
             let mut random = vec![0u8; len];
             rng.fill_bytes(&mut random);
             check_leaf(&random);
@@ -1291,10 +1343,15 @@ mod tests {
     #[test]
     fn x86_policy_enforces_minimum_size_and_limit() {
         assert_eq!(dispatch::x86_min_bytes(true), MIN_BYTES);
-        assert_eq!(dispatch::x86_min_bytes(false), 16 << 10);
+        let avx2 = if cfg!(feature = "cache") {
+            16 << 10
+        } else {
+            4 << 10
+        };
+        assert_eq!(dispatch::x86_min_bytes(false), avx2);
         let policy = |bytes| dispatch::preferred_with(bytes, dispatch::x86_min_bytes(false));
-        assert!(!policy(16 << 10));
-        assert!(policy((16 << 10) + 1));
+        assert!(!policy(avx2));
+        assert!(policy(avx2 + 1));
         assert!(policy(24 << 10));
         assert!(policy(32 << 10));
         assert!(policy(36 << 10));
