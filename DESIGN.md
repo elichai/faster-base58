@@ -41,10 +41,25 @@ zero limbs using `58^k = 2^k * 29^k`, reducing multiplication work.
 
 [Batched decoding](src/batched.rs) keeps its top limb separate so an exactly
 sized output buffer suffices. [Encoding](src/encode/batched.rs) stores temporary
-limbs inside the eventual output and uses reciprocal splitting by `58^10`.
-Each ten-character chunk is formatted as five two-character pairs, reusing the
-two-character lookup table to avoid dividing by 58 for each digit.
-The public paths handle empty and tiny inputs before the general loops.
+limbs inside the eventual output. The public paths handle empty and tiny inputs
+before the general loops. When the first byte is zero, the encoder skips
+subsequent groups of eight zero bytes and scans the remaining prefix one
+byte at a time. Each leading zero still contributes one `1` character.
+
+For a stored digit `y < B = 58^10`, the encoder estimates the quotient of
+`y × 2^56` by `B` with the high half of `y × floor(2^120 / B)`. Rounding down
+twice gives a nonnegative residual below `B + y × B / 2^64 < B + 2^54`.
+The incoming carry is below `2^56`, and `2^54 + 2^56 < B`. A single conditional
+subtraction after adding the carry therefore corrects both sources of excess.
+The quotient estimate and residual are independent of the incoming carry.
+
+The [ten-character formatter](src/encode/mod.rs) emits five pairs in radix
+`P = 58^2`. It approximates `y / P^4` from above with 48 fractional bits.
+The initial error is less than `2 / 2^48`. Since `P^4 < 2^47`, the represented
+value times `P^4` is in `[y, y + 1)`. Its five integer digits in radix `P` are
+therefore exact. Each step looks up the integer part in the pair table and
+multiplies the remaining fraction by `P`. Division-tree Horner leaves use
+the same formatter.
 
 [Divide-and-conquer decoding](src/dc.rs) combines `high * (58^10)^e + low`.
 [Encoding](src/encode/dc.rs) divides by the same powers, then emits quotient and

@@ -95,9 +95,16 @@ padding and widths two and four with padding, including leading padding digits,
 exact/short buffers, guard bytes and the unwritten output tail.
 
 Paired batched encoding is checked against two sequential updates for stored-limb
-lengths 0–9, zero and maximal carries, and untouched spare slots. Schoolbook
-division tests recover a constructed quotient and remainder for normalized
-divisors of 2–16 limbs, zero/maximal/random quotients, and remainder `v - 1`.
+lengths 0–9, zero and maximal carries, and untouched spare slots.
+`step_limb_matches_division_at_correction_boundaries` checks a single update
+against `u128` division at multiples of `29^10` and nearby inputs, including
+carries immediately below and at the next quotient change.
+`split_zeros_at_every_byte_of_a_word` checks every leading-zero count for
+inputs of 0–33 bytes at eight starting offsets, including all-zero slices.
+
+Schoolbook division tests recover a constructed quotient and remainder for
+normalized divisors of 2–16 limbs, zero/maximal/random quotients, and
+remainder `v - 1`.
 Radix quarter-carry tests compare a serial oracle for lengths 0–65 and every
 addend-prefix length, including maximal coefficients and guarded output. Separate
 cases pass a carry into nonzero tails and propagate correction across all quarters.

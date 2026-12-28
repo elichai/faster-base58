@@ -50,6 +50,20 @@ are listed below. Some source provenance remains unresolved; see the final secti
 - **Donald Knuth, _The Art of Computer Programming_, volume 2:** Algorithm D
   is the named method in `encode/dc.rs::div_schoolbook`. The exact edition and
   source consulted are unknown.
+- **Reciprocal multiplication.** Torbjörn Granlund and Peter L. Montgomery,
+  [Division by Invariant Integers using Multiplication](https://doi.org/10.1145/178243.178249)
+  (PLDI 1994), and Niels Möller and Torbjörn Granlund,
+  [Improved Division by Invariant Integers](https://doi.org/10.1109/TC.2010.143)
+  (IEEE Transactions on Computers, 2011), give background on reciprocal
+  estimates and corrections. The [batched encoder](src/encode/batched.rs)
+  uses a local residual bound for the seven-byte step and radix `58^10`.
+- **Scaled radix conversion.** Cyril Bouvier and Paul Zimmermann,
+  [Division-Free Binary-to-Decimal Conversion](https://inria.hal.science/hal-00864293)
+  (IEEE Transactions on Computers, 2014), describe using scaled remainders to
+  extract digits by multiplication. The [formatter](src/encode/mod.rs) uses
+  this idea for five base-`58^2` digits. Its 48-bit scale, reciprocal and
+  error bound are derived for this library. The conversion tree itself
+  uses the methods described in [Design](DESIGN.md).
 - **GNU MP manual:** background for
   [binary-to-radix conversion](https://gmplib.org/manual/Binary-to-Radix) and
   [Karatsuba](https://gmplib.org/manual/Karatsuba-Multiplication).

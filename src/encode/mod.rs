@@ -60,7 +60,18 @@ pub(crate) fn bits(x: &[u8]) -> u64 {
 /// Splits off the leading zero bytes, each of which encodes to a '1'.
 #[inline(always)]
 pub(crate) fn split_zeros(input: &[u8]) -> (usize, &[u8]) {
-    let mut digits = input;
+    let [0, tail @ ..] = input else {
+        return (0, input);
+    };
+    let mut digits = tail;
+    // Keep the common nonzero case to one byte. Skip long runs of zeros
+    // a word at a time, then find the first nonzero byte in the tail.
+    while let Some((word, rest)) = digits.split_first_chunk::<8>() {
+        if *word != [0; 8] {
+            break;
+        }
+        digits = rest;
+    }
     while let [0, rest @ ..] = digits {
         digits = rest;
     }
@@ -70,15 +81,21 @@ pub(crate) fn split_zeros(input: &[u8]) -> (usize, &[u8]) {
 /// The ten characters of a limb below [`BASE`], most significant first.
 fn ten_digits(y: u64) -> [u8; 10] {
     debug_assert!(y < BASE);
-    const TWO: u64 = 58u64.pow(2);
-    let top = matrix::CHAR_PAIRS[(y / TWO.pow(4)) as usize];
-    let quotients = [y / TWO.pow(3), y / TWO.pow(2), y / TWO, y];
-    let mut d = [0; 10];
-    d[..2].copy_from_slice(&top);
-    for (pair, q) in d[2..].as_chunks_mut::<2>().0.iter_mut().zip(quotients) {
-        pair.copy_from_slice(&matrix::CHAR_PAIRS[(q % TWO) as usize]);
+    const PAIR: u64 = 58 * 58;
+    const RECIP: u128 = (1u128 << 110).div_ceil(PAIR.pow(4) as u128);
+    const _: () = assert!(RECIP < 1 << 64 && PAIR.pow(4) < 1 << 47 && BASE < 1 << 59);
+
+    // Start just above y / PAIR^4 in fixed point with 48 fractional bits.
+    // Rounding RECIP up and adding one after truncation overshoots by at
+    // most 1 + y/2^62 < 2 units. Even after four multiplies by PAIR this
+    // adds less than 1 to y, so all five integer parts are exact.
+    let mut value = ((y as u128 * RECIP) >> 62) as u64 + 1;
+    let mut digits = [0; 10];
+    for pair in digits.as_chunks_mut::<2>().0 {
+        *pair = matrix::CHAR_PAIRS[(value >> 48) as usize];
+        value = (value & ((1 << 48) - 1)) * PAIR;
     }
-    d
+    digits
 }
 
 #[cfg(kani)]
