@@ -39,6 +39,21 @@ fn fill_chunk_twiddles(local: &mut [i32; L1_BLOCK], tw: &Twiddles, g: usize, p: 
     }
 }
 
+// The short AVX-512 fallback fits in one chunk. Calling the full
+// portable transform here reserves a 16 KiB local twiddle array on
+// the vector path, even when it never needs a factored chunk.
+#[cfg(any(test, all(target_arch = "x86_64", target_feature = "sse2")))]
+pub(crate) fn small_forward<const NEGA: bool>(a: &mut [i32], p: Prime, tw: &Twiddles) {
+    debug_assert!(a.len().is_power_of_two() && (2..32).contains(&a.len()));
+    forward_chunk::<NEGA>(a, a.len() / 2, usize::from(NEGA), 0, p, tw.lo());
+}
+
+#[cfg(any(test, all(target_arch = "x86_64", target_feature = "sse2")))]
+pub(crate) fn small_inverse<const NEGA: bool>(a: &mut [i32], p: Prime, tw: &Twiddles) {
+    debug_assert!(a.len().is_power_of_two() && (2..32).contains(&a.len()));
+    inverse_chunk::<NEGA>(a, usize::from(NEGA), p, tw.lo());
+}
+
 /// Cooley-Tukey cyclic forward transform: natural order in, bit-reversed order out.
 /// `a.len()` is a power of two at least 2, with `tw.len() >= a.len() / 2`.
 /// Reductions follow [`reduces_x`]. Sub-blocks of at most [`L1_BLOCK`] elements run

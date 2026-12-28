@@ -1287,11 +1287,7 @@ unsafe fn forward_v<V: V16, const NEGA: bool>(a: &mut [i32], p: Prime, tw: &Twid
     let need = if NEGA { n } else { n / 2 };
     assert!(n.is_power_of_two() && tw.len() >= need);
     if n < 32 {
-        if NEGA {
-            return portable::forward_nega(a, p, tw);
-        } else {
-            return portable::forward(a, p, tw);
-        }
+        return portable::small_forward::<NEGA>(a, p, tw);
     }
     let lo = tw.lo();
     // SAFETY: the caller permits V creation.
@@ -1634,11 +1630,7 @@ unsafe fn inverse_v<V: V16, const NEGA: bool>(a: &mut [i32], p: Prime, tw: &Twid
     let need = if NEGA { n } else { n / 2 };
     assert!(n.is_power_of_two() && tw.len() >= need);
     if n < 32 {
-        if NEGA {
-            return portable::inverse_nega(a, p, tw);
-        } else {
-            return portable::inverse(a, p, tw);
-        }
+        return portable::small_inverse::<NEGA>(a, p, tw);
     }
     let lo = tw.lo();
     // SAFETY: the caller permits V creation.
@@ -2267,7 +2259,7 @@ mod tests {
         let tables = Tables::new(17);
         for (p, tw) in PRIMES.into_iter().zip(&tables.tw) {
             let m = p.q - 1;
-            for log in 3..=16 {
+            for log in 1..=16 {
                 let n = 1 << log;
                 let x = samples(&mut rng, p.q, n)[..n].to_vec();
                 let y = samples(&mut rng, p.q, n)[..n].to_vec();

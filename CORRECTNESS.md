@@ -140,6 +140,12 @@ arm64 Linux, under default, cache and compact policies. Both additions and missi
 entries fail the check. It reads symbols, not the work inside inlined bodies.
 See [CI.md](CI.md#test-jobs) for build prerequisites and commands.
 
+The [AVX-512F transform tests](src/ntt/avx512.rs) compare both directions
+and both cyclic and negacyclic kernels with the full portable transform for
+every power of two from 2 through 65,536. This exercises the single-chunk
+fallback at 2, 4, 8 and 16 elements and the first vector case at 32.
+The emulated vector type runs the same comparisons on other hosts.
+
 The x86 AVX2 Matrix parser has unit tests against the portable parser: random,
 all-`'z'` and one-invalid-byte strings at lengths 0–100 and around the 32-byte
 block and head, and every byte value at every position of 31, 32, 33 and 64
