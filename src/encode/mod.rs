@@ -60,12 +60,9 @@ pub(crate) fn bits(x: &[u8]) -> u64 {
 /// Splits off the leading zero bytes, each of which encodes to a '1'.
 #[inline(always)]
 pub(crate) fn split_zeros(input: &[u8]) -> (usize, &[u8]) {
-    let [0, tail @ ..] = input else {
-        return (0, input);
-    };
-    let mut digits = tail;
-    // Keep the common nonzero case to one byte. Skip long runs of zeros
-    // a word at a time, then find the first nonzero byte in the tail.
+    // On M5 Pro, checking the first byte separately gave no clear win on
+    // dense inputs. Starting at byte zero skips an eight-zero prefix in one load.
+    let mut digits = input;
     while let Some((word, rest)) = digits.split_first_chunk::<8>() {
         if *word != [0; 8] {
             break;

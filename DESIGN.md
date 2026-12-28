@@ -42,9 +42,9 @@ zero limbs using `58^k = 2^k * 29^k`, reducing multiplication work.
 [Batched decoding](src/batched.rs) keeps its top limb separate so an exactly
 sized output buffer suffices. [Encoding](src/encode/batched.rs) stores temporary
 limbs inside the eventual output. The public paths handle empty and tiny inputs
-before the general loops. When the first byte is zero, the encoder skips
-subsequent groups of eight zero bytes and scans the remaining prefix one
-byte at a time. Each leading zero still contributes one `1` character.
+before the general loops. Starting at the first byte, the encoder skips
+complete groups of eight zero bytes, then scans the remaining prefix one
+byte at a time. Each leading zero contributes one `1` character.
 
 For a stored digit `y < B = 58^10`, the encoder estimates the quotient of
 `y × 2^56` by `B` with the high half of `y × floor(2^120 / B)`. Rounding down
