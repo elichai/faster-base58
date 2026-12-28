@@ -62,6 +62,10 @@ fn parse_avx2(digits: &[u8], groups: &mut [u32]) -> bool {
         // Pairs `58 x0 + x1`, then groups `3364 p0 + p1`, most significant first. The
         // permute reverses them: like `portable::parse`, the least significant group
         // comes first in memory.
+        // Even before checking bad, each unsigned byte is at most 255. The
+        // saturating pair sum is at most 255 * 59 < 2^15, and multiplying
+        // that bound by 3365 still fits i32. Valid groups are at most
+        // 58^4 - 1. A small result alone cannot establish validity.
         let p = _mm256_maddubs_epi16(x, _mm256_set1_epi16(0x013A));
         let g = _mm256_madd_epi16(p, _mm256_set1_epi32(0x0001_0D24));
         let g = _mm256_permutevar8x32_epi32(g, _mm256_setr_epi32(7, 6, 5, 4, 3, 2, 1, 0));

@@ -607,6 +607,8 @@ impl Arithmetic<'_, '_> {
         (self.kernels.garner)([&mut r1[..g], &mut r2[..g], &mut r3[..g]]);
         const Q1: u64 = PRIMES[0].q as u64;
         const Q12: u64 = Q1 * PRIMES[1].q as u64;
+        // Split Q12 * v3 at the digit boundary. The quotient term feeds
+        // the next carry directly (DESIGN.md, “Radix coefficients and carries”).
         const Q12_QUOT: u64 = Q12 / BASE as u64;
         const Q12_REM: u64 = Q12 % BASE as u64;
         const CARRY_BOUND: u64 = Q12_QUOT * PRIMES[2].q as u64 + 5 * PRIMES[2].q as u64;

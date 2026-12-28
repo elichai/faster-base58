@@ -56,7 +56,8 @@ impl<const W: usize, const C: usize> Table<W, C> {
         let mut start = [W; C];
         let mut j = 0;
         while j < C {
-            // The first row longer than `j` columns.
+            // A SIMD panel starting at j skips a row only if its entire suffix
+            // is zero. A zero digit at j alone says nothing about higher digits.
             let mut k = 0;
             while k < W && len(&rows[k]) <= j {
                 k += 1;

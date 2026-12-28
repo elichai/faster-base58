@@ -27,8 +27,9 @@ are listed below. Some source provenance remains unresolved; see the final secti
   "Base64 encoding and decoding at almost the speed of a memory copy",
   _Software: Practice and Experience_ 50(2), 2020
   ([arXiv:1910.05109](https://arxiv.org/abs/1910.05109)). It combines digits with
-  `pmaddubsw` and `pmaddwd`, as in Geoff Langdale and Daniel Lemire, "Parsing
-  gigabytes of JSON per second", _The VLDB Journal_ 28, 2019, and Wojciech Muła's
+  `pmaddubsw` and `pmaddwd`, as in Geoff Langdale and Daniel Lemire, [Parsing
+  Gigabytes of JSON per Second](https://arxiv.org/abs/1902.08318),
+  _The VLDB Journal_ 28, 2019, and Wojciech Muła's
   notes on SIMD integer parsing. The tables and weights are local; no code was
   copied.
 - **Bitcoin Core (MIT):** reviewed after implementation at revision `2b5b6fe2…`:
@@ -47,6 +48,10 @@ are listed below. Some source provenance remains unresolved; see the final secti
   [electronic version 0.5.2](https://maths-people.anu.edu.au/~brent/pd/mca-0.5.2.pdf).
   The electronic book's front matter specifies **CC BY-NC-ND 3.0**, not MIT/Apache.
   The document is not included in the repository or package.
+- **H. L. Garner**, [The Residue Number System](https://doi.org/10.1109/TEC.1959.5219515),
+  _IRE Transactions on Electronic Computers_, 1959. Background on mixed-radix
+  reconstruction. The [radix carry split](DESIGN.md#radix-coefficients-and-carries)
+  uses the specific primes and output base chosen here.
 - **Donald Knuth, _The Art of Computer Programming_, volume 2:** Algorithm D
   is the named method in `encode/dc.rs::div_schoolbook`. The exact edition and
   source consulted are unknown.
