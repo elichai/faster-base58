@@ -187,6 +187,8 @@ pub fn add_assign(a: &mut [u64], b: &[u64]) -> bool {
 }
 
 /// `out = x mod (β^L - 1)` for `L = out.len() > 0`, as some value in `[0, β^L - 1]`.
+// Keep the uncached x86-64 consumer inlined across stack encoder configurations.
+#[cfg_attr(all(target_arch = "x86_64", not(feature = "cache")), inline(always))]
 pub fn fold_wrapped(out: &mut [u64], x: &[u64]) {
     out.fill(0);
     for c in x.chunks(out.len()) {

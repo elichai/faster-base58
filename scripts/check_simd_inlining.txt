@@ -172,6 +172,10 @@ faster_base58::encode::matrix::x86::encode_64_vbmi
 
 [x86_64 !cache]
 faster_base58::encode::matrix::x86::columns_64
+faster_base58::encode::stack::ifma::carry
+faster_base58::encode::stack::ifma::digits
+faster_base58::encode::stack::ifma::product::<4>
+faster_base58::encode::stack::ifma::product::<7>
 faster_base58::encode::stack::poly_schoolbook_avx2
 faster_base58::encode::stack::poly_schoolbook_avx512
 # Karatsuba decoding, which NEON builds do not reach.

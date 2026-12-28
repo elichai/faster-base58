@@ -94,6 +94,16 @@ Matrix leaf tests check mixed-digit heads of widths one through four without
 padding and widths two and four with padding, including leading padding digits,
 exact/short buffers, guard bytes and the unwritten output tail.
 
+The [stack encoder tests](src/encode/stack.rs) compare schoolbook and
+recursive products with scalar convolution, including unequal operand
+lengths and maximal digits. On x86-64 the [IFMA tests](src/encode/stack/ifma.rs)
+exercise the two window widths, masked stores, long carry chains and maximal
+coefficient bounds. With VBMI they compare all `58^4` column values with the
+scalar formatter. The short `boundaries` case covers partial rows, a carry
+across a vector boundary and overlapping character stores under Miri.
+Native IFMA tests check `BASE58_REQUIRE_IFMA`. The formatter additionally
+requires VBMI.
+
 Paired batched encoding is checked against two sequential updates for stored-limb
 lengths 0–9, zero and maximal carries, and untouched spare slots. Schoolbook
 division tests recover a constructed quotient and remainder for normalized

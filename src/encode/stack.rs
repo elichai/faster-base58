@@ -6,6 +6,9 @@
 //! polynomial Karatsuba over a SIMD/auto-vectorized schoolbook basecase, with a single carry
 //! pass per merge and zero heap allocation.
 
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+mod ifma;
+
 use super::{bits, min_digits};
 use crate::BufferTooSmall;
 
@@ -18,7 +21,7 @@ const BASE: u64 = 58u64.pow(4);
 #[cfg(all(feature = "alloc", not(feature = "cache")))]
 pub(crate) const MIN_BYTES: usize = 112;
 
-/// Maximum input bytes handled by the small (~3.1 KiB stack) frame.
+/// Maximum input bytes handled by the small (2.75 KiB of arrays on the stack) frame.
 const SMALL_MAX_BYTES: usize = 512;
 
 /// Maximum input bytes handled by the medium stack encoder.
@@ -35,7 +38,8 @@ const MAX_DIGITS: usize = 1400;
 /// Measured on Apple M5 Pro: 44 beats both 24 (by 8-12%) and 88 (by 13-17%) at 1-4 KiB.
 const KARATSUBA_THRESHOLD: usize = 44;
 
-/// Maximum Karatsuba recursion scratch for operands up to `CHUNK_DIGITS` (175 -> 88 -> 44).
+/// Karatsuba scratch in u32s. Each split needs 2m sums and m u64 differences
+/// (or at most m overlapping coefficients). The longest path is 175 -> 88 -> 44.
 const MEDIUM_K_SCRATCH: usize = 176 + 88;
 /// Maximum Karatsuba recursion scratch for operands up to 88 (`256 + 256` -> 88 -> 44).
 const SMALL_K_SCRATCH: usize = 88;
@@ -186,12 +190,12 @@ fn encode_staged_small(
 #[inline(always)]
 fn convert_small(x: &[u8], digits: &mut [u32; CHUNK_DIGITS + 1]) -> usize {
     let mut prod = [0u64; CHUNK_DIGITS + 1];
-    let mut k_u64 = [0u64; SMALL_K_SCRATCH];
+    let mut k_u64 = [0u64; SMALL_K_SCRATCH / 2];
     let mut k_u32 = [0u32; SMALL_K_SCRATCH];
     convert_block(x, digits, &mut prod, &mut k_u64, &mut k_u32)
 }
 
-// Separate larger (~12 KiB) frame for inputs above 512 bytes.
+// Separate larger frame (~12.3 KiB of arrays) for inputs above 512 bytes.
 #[cfg_attr(not(target_family = "wasm"), inline(never))]
 fn encode_medium(zeros: usize, x: &[u8], output: &mut [u8]) -> Result<usize, BufferTooSmall> {
     preflight(zeros, x, output.len())?;
@@ -217,7 +221,7 @@ fn convert_medium(x: &[u8], acc: &mut [u32; MAX_DIGITS]) -> usize {
     let mut lo_buf = [0u32; CHUNK_DIGITS + 1];
     let mut prod = [0u64; 2 * CHUNK_DIGITS + 2];
     let mut hi_carry = [0u64; CHUNK_DIGITS];
-    let mut k_u64 = [0u64; MEDIUM_K_SCRATCH];
+    let mut k_u64 = [0u64; MEDIUM_K_SCRATCH / 2];
     let mut k_u32 = [0u32; MEDIUM_K_SCRATCH];
 
     let (head, chunks) = x.as_rchunks::<SMALL_MAX_BYTES>();
@@ -367,6 +371,11 @@ fn leaf_base4_into(bytes: &[u8], out: &mut [u32]) -> usize {
         buf[64 - bytes.len()..].copy_from_slice(bytes);
         &buf
     };
+    // Empty interior leaves contribute no digits. The parent still shifts
+    // its high part by the original block width, including these zeros.
+    if *block == [0; 64] {
+        return 0;
+    }
     let cols = super::matrix::fixed::columns_64(block);
     let len = trim(&cols[..22]);
     out[..len].copy_from_slice(&cols[..len]);
@@ -403,10 +412,11 @@ fn poly_mul(
         let n0 = a.len() + b0.len();
         let n1 = a.len() + b1.len();
         poly_mul(&mut out[..n0], a, b0, scratch_u64, scratch_u32);
-        out[n0..].fill(0);
-        let (z1, rest_u64) = scratch_u64.split_at_mut(n1);
-        poly_mul(z1, a, b1, rest_u64, scratch_u32);
-        for (dst, &v) in out[m..m + n1].iter_mut().zip(z1.iter()) {
+        // Only the overlapping a.len() coefficients need to survive.
+        let (overlap, rest) = scratch_u64.split_at_mut(a.len());
+        overlap.copy_from_slice(&out[m..n0]);
+        poly_mul(&mut out[m..m + n1], a, b1, rest, scratch_u32);
+        for (dst, &v) in out[m..n0].iter_mut().zip(overlap.iter()) {
             *dst += v;
         }
         return;
@@ -426,19 +436,29 @@ fn poly_mul(
         sb[i] = b0[i] + b1[i];
     }
     sb[b1.len()..].copy_from_slice(&b0[b1.len()..]);
-    let (z1, rest_u64) = scratch_u64.split_at_mut(2 * m);
-    poly_mul(z1, sa, sb, rest_u64, rest_u32);
-    for i in 0..2 * m {
-        z1[i] -= out[i];
+    // Write z0=A+B*t, z2=C+D*t for t=X^m. Only B-C is
+    // needed after the middle product, so retain it in m slots and write
+    // (a0+a1)(b0+b1)=E+F*t directly over B,C. Reconstruct the four
+    // product blocks as A, E-A+(B-C), F-D-(B-C), D. Here n2>=m
+    // since b1 has >=m-1 terms and a1 is nonempty. D may be short.
+    // The difference is taken modulo 2^64. Both final coefficients
+    // are nonnegative and fit u64 by the exact-product bound.
+    let (diff, rest_u64) = scratch_u64.split_at_mut(m);
+    let (low, tail) = out.split_at_mut(m);
+    let (mid, high) = tail.split_at_mut(2 * m);
+    for i in 0..m {
+        diff[i] = mid[i].wrapping_sub(mid[m + i]);
     }
-    for i in 0..n2 {
-        z1[i] -= out[2 * m + i];
+    poly_mul(mid, sa, sb, rest_u64, rest_u32);
+    let (left, right) = mid.split_at_mut(m);
+    for i in 0..m {
+        left[i] = left[i].wrapping_sub(low[i]).wrapping_add(diff[i]);
+        right[i] = right[i].wrapping_sub(diff[i]);
     }
-    let mid_len = (2 * m).min(out.len() - m);
-    debug_assert!(z1[mid_len..].iter().all(|&v| v == 0));
-    for (dst, &v) in out[m..m + mid_len].iter_mut().zip(&z1[..mid_len]) {
-        *dst += v;
+    for (d, &x) in right.iter_mut().zip(high.iter()) {
+        *d -= x;
     }
+    debug_assert_eq!(high.len(), n2 - m);
 }
 
 /// Schoolbook polynomial product for operands of length at most [`KARATSUBA_THRESHOLD`].
@@ -455,7 +475,17 @@ fn poly_schoolbook(out: &mut [u64], a: &[u32], b: &[u32]) {
             poly_schoolbook_neon(out, a, b);
         }
         all(target_arch = "x86_64", target_feature = "sse2") => {
-            if crate::cpu::avx512f() {
+            if crate::cpu::ifma() {
+                // SAFETY: IFMA detection includes AVX-512F. The maximum two
+                // sum branches in poly_mul bound both inputs by 4*(BASE-1).
+                unsafe {
+                    if a.len().max(b.len()) <= 22 {
+                        ifma::product::<4>(out, a, b);
+                    } else {
+                        ifma::product::<7>(out, a, b);
+                    }
+                }
+            } else if crate::cpu::avx512f() {
                 // SAFETY: `avx512f` detection succeeded.
                 unsafe { poly_schoolbook_avx512(out, a, b) };
             } else if crate::cpu::avx2() {
@@ -784,9 +814,16 @@ fn poly_schoolbook_neon(out: &mut [u64], a: &[u32], b: &[u32]) {
 }
 
 /// Carries `coef[..len] + out[..add_len] + carry_in` into `out[..len]` in base `BASE` (58^4),
-/// returning the carry out of the top digit. Runs four interleaved chains over quarters.
+/// returning the carry out of the top digit. Each coefficient contains at most
+/// `CHUNK_DIGITS` products and one low digit, even across a rolling block boundary.
+/// The portable path runs four interleaved chains over quarters.
 fn carry_chunk(out: &mut [u32], coef: &[u64], add_len: usize, carry_in: u64) -> u64 {
     debug_assert_eq!(out.len(), coef.len());
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    if out.len() >= 32 && crate::cpu::ifma() {
+        // SAFETY: IFMA detection includes AVX-512F.
+        return unsafe { ifma::carry(out, coef, add_len, carry_in) };
+    }
     const K: usize = 4;
     let len = out.len();
     if len < 16 {
@@ -857,6 +894,12 @@ fn write_base4(zeros: usize, digits: &[u32], output: &mut [u8]) -> Result<usize,
     }
     head[zeros..].copy_from_slice(&top[skip..]);
     let chunks = body.as_chunks_mut::<4>().0;
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    if rest.len() >= 16 && crate::cpu::ifma() && crate::cpu::vbmi() {
+        // SAFETY: the two feature checks cover all of digits' target features.
+        unsafe { ifma::digits(rest, chunks) };
+        return Ok(n);
+    }
     core::cfg_select! {
         all(
             target_arch = "aarch64",
@@ -916,7 +959,7 @@ mod tests {
                 assert_eq!(got, want, "{na} x {nb}");
             }
         }
-        let mut k_u64 = [0u64; MEDIUM_K_SCRATCH];
+        let mut k_u64 = [0u64; MEDIUM_K_SCRATCH / 2];
         let mut k_u32 = [0u32; MEDIUM_K_SCRATCH];
         for na in [0, 1, 22, 44, 45, 87, 88, 89, 130, 174, 175] {
             for nb in [0, 1, 22, 44, 45, 88, 120, 175] {

@@ -343,8 +343,9 @@ MIRIFLAGS='-Zmiri-strict-provenance -Zmiri-tree-borrows -Zmiri-seed=1' cargo +"$
 ```
 
 `miri_x86_avx512` runs the x86 AVX-512/IFMA/VBMI selection in
-[coverage.json](ci/miri/coverage.json) on stock nightly Miri (`--toolchain`),
-with both cache policies, both alias models, `--jobs 4` and separate `compact`
+[coverage.json](ci/miri/coverage.json) on stock nightly Miri (`--toolchain`).
+The library selection includes the stack encoder's IFMA product, carry and
+VBMI formatting boundary case. The job runs with both cache policies, both alias models, `--jobs 4` and separate `compact`
 rows (`--suite compact --compact`, covering the `mul_ifma`-relevant tests):
 
 ```sh
