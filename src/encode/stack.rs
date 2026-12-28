@@ -43,6 +43,11 @@ const CHUNK_DIGITS: usize = 175;
 /// Digit capacity for `MAX_BYTES` (`256^4096 - 1` has 1399 base-58^4 digits).
 const MAX_DIGITS: usize = 1400;
 
+// Before the last fold at most MAX_BYTES - SMALL_MAX_BYTES bytes have
+// been consumed. Their digits leave space for one incoming block.
+const LOW_START: usize = MAX_DIGITS - (CHUNK_DIGITS + 1);
+const _: () = assert!(super::max_encoded_len(MAX_BYTES - SMALL_MAX_BYTES).div_ceil(4) <= LOW_START);
+
 /// Schoolbook cutoff for polynomial multiplication in base 58^4.
 /// Both operands are at most this length in [`poly_schoolbook`].
 /// Measured on Apple M5 Pro: 44 beats both 24 (by 8-12%) and 88 (by 13-17%) at 1-4 KiB.
@@ -205,7 +210,7 @@ fn convert_small(x: &[u8], digits: &mut [u32; CHUNK_DIGITS + 1]) -> usize {
     convert_block(x, digits, &mut prod, &mut k_u64, &mut k_u32)
 }
 
-// Separate larger frame (~12.3 KiB of arrays) for inputs above 512 bytes.
+// Separate larger frame (~11.7 KiB of arrays) for inputs above 512 bytes.
 #[cfg_attr(not(target_family = "wasm"), inline(never))]
 fn encode_medium(zeros: usize, x: &[u8], output: &mut [u8]) -> Result<usize, BufferTooSmall> {
     preflight(zeros, x, output.len())?;
@@ -228,7 +233,6 @@ fn encode_staged_medium(
 
 #[inline(always)]
 fn convert_medium(x: &[u8], acc: &mut [u32; MAX_DIGITS]) -> usize {
-    let mut lo_buf = [0u32; CHUNK_DIGITS + 1];
     let mut prod = [0u64; 2 * CHUNK_DIGITS + 2];
     let mut hi_carry = [0u64; CHUNK_DIGITS];
     let mut k_u64 = [0u64; MEDIUM_K_SCRATCH / 2];
@@ -244,11 +248,18 @@ fn convert_medium(x: &[u8], acc: &mut [u32; MAX_DIGITS]) -> usize {
         0
     };
     for chunk in chunks_iter {
-        let lo_len = convert_block(chunk, &mut lo_buf, &mut prod, &mut k_u64, &mut k_u32);
+        debug_assert!(acc_len <= LOW_START);
+        let lo_len = convert_block(
+            chunk,
+            &mut acc[LOW_START..],
+            &mut prod,
+            &mut k_u64,
+            &mut k_u32,
+        );
         acc_len = mul_add_pow512(
             acc,
             acc_len,
-            &lo_buf[..lo_len],
+            lo_len,
             &mut prod,
             &mut hi_carry,
             &mut k_u64,
@@ -300,18 +311,19 @@ fn convert_block(
 }
 
 /// Computes `acc = acc * 256^512 + lo` in place using rolling `CHUNK_DIGITS`-wide blocks.
+/// The low block occupies `lo_len` digits starting at `LOW_START`, past the live prefix.
 fn mul_add_pow512(
-    acc: &mut [u32],
+    acc: &mut [u32; MAX_DIGITS],
     acc_len: usize,
-    lo: &[u32],
+    lo_len: usize,
     prod: &mut [u64],
     hi_carry: &mut [u64; CHUNK_DIGITS],
     k_u64: &mut [u64],
     k_u32: &mut [u32],
 ) -> usize {
     if acc_len == 0 {
-        acc[..lo.len()].copy_from_slice(lo);
-        return lo.len();
+        acc.copy_within(LOW_START..LOW_START + lo_len, 0);
+        return lo_len;
     }
     const P: usize = CHUNK_DIGITS;
     let power = &POW_512;
@@ -332,6 +344,8 @@ fn mul_add_pow512(
             *dst += hc;
         }
         if base == 0 {
+            // Consume the low digits before any part of acc is overwritten.
+            let lo = &acc[LOW_START..LOW_START + lo_len];
             for (dst, &d) in prod[..lo.len()].iter_mut().zip(lo) {
                 *dst += u64::from(d);
             }
@@ -930,6 +944,14 @@ mod tests {
                 check_one(&inner_zero);
             }
         }
+        // The prefix fills every digit up to LOW_START. A short final addend
+        // must ignore the stale digits left by the preceding full block.
+        let mut last = vec![0xff; MAX_BYTES];
+        last[MAX_BYTES - SMALL_MAX_BYTES..].fill(0);
+        check_one(&last);
+        last[MAX_BYTES - 1] = 1;
+        check_one(&last);
+
         // Leading zero prefix combined with max-size payload.
         let mut prefixed = vec![0u8; 17];
         prefixed.extend(core::iter::repeat_n(0xFFu8, MAX_BYTES));

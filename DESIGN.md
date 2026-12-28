@@ -325,9 +325,17 @@ general-size conversion remains quadratic. Fixed tables have a combined
 reference layout of 1968 bytes; emitted binary bytes can differ.
 The default medium stack encoder adds 1316 bytes of compile-time power constants
 (`256^64` through `256^512`). Its main conversion arrays occupy 2,816 bytes
-through 512 input bytes and 12,632 bytes for 513–4096 bytes, with zero heap
+through 512 input bytes and 11,928 bytes for 513–4096 bytes, with zero heap
 allocation. Recursive calls, spills and leaf temporaries such as the IFMA
 kernel's 512-byte padded input are additional.
+
+Before a 512-byte fold, the prefix covers at most 3,584 input bytes and fits
+in 1,224 of the accumulator's 1,400 base-`58^4` digits. The incoming block
+uses the last 176 slots. The first product consumes its significant digits
+before any write to the accumulator. For the large base-`58^5` encoder,
+the 32 MiB input cap and 64-byte leaves bound the depth at 19 splits,
+so 19 stack slots suffice for the powers and their spectrum references.
+
 `.into_array::<N>()` constructs an `N`-byte local result. General Matrix uses about
 30 KiB encoder / 14 KiB decoder stack; recursive encoder leaves add about 8 KiB.
 These are source estimates, not measured stack high-water marks.
