@@ -112,8 +112,8 @@ vectors includes the three possible displaced columns for a right operand
 of up to 22 or 44 columns. Four input rows finalize four output columns.
 The last store masks off any lanes beyond the output.
 
-AVX2 and [Wasm SIMD128](src/encode/stack/wasm.rs) propagate carries in groups
-of four. For a coefficient `c < 2^55` and `B = 58^4`, write
+AVX2 propagates carries in groups of four. For a coefficient `c < 2^55`
+and `B = 58^4`, write
 `q = floor((c >> 23) × floor(2^55 / B) / 2^32)`. Truncating the input loses
 less than `2^23 / B` in the quotient. Rounding down the reciprocal loses
 less than `c / 2^55`. Thus `q` is at most two short and `c - q × B < 3B`.
@@ -148,9 +148,11 @@ reciprocal scales of `2^31`, `2^36` and `2^42`. Each scale exceeds the product
 of `B` and the associated divisor. A table lookup converts the packed digits
 to the alphabet and a byte reversal puts them in output order.
 
-Wasm SIMD128 uses the portable schoolbook product and scalar character
-packing. The vector carry kernels start at 32 columns. The fallback
-interleaves four serial chains and uses one chain below 16 columns.
+Wasm uses the portable schoolbook product, carry and character packing.
+On scalar Wasm only full leaves starting with zero need a 64-byte zero
+comparison. Partial leaves already skipped their leading zeros. On targets
+with vector carry kernels those kernels start at 32 columns. The portable
+carry interleaves four serial chains and uses one chain below 16 columns.
 
 On little-endian AArch64 with NEON, on x86-64 with AVX2 or AVX-512F and on Wasm, large
 encoding can instead use a
@@ -273,7 +275,7 @@ On NEON the NTT decoder overtakes batched decoding before Karatsuba does.
 | x86-64 SSE2 / SSE4.1 | SSE2 stack products, SSE4.1 Matrix panels | `encode/stack/sse2.rs`, `matrix/x86.rs` |
 | x86-64 AVX2 | Matrix parsing and panels, fixed 64-byte encoding, stack products, carries and characters, target-feature Rust NTT wrappers | `matrix/x86.rs`, `encode/matrix/x86.rs`, `encode/stack/avx2.rs`, `ntt/x86.rs` |
 | x86-64 AVX-512 | Native NTT, stack products with or without IFMA, VBMI fixed 64-byte encoding, IFMA radix-`2^52` schoolbook leaves and stack carries, IFMA + VBMI stack character packing | `ntt/avx512.rs`, `encode/matrix/x86.rs`, `mul_ifma/avx512.rs`, `encode/stack/ifma.rs` |
-| Wasm with `simd128` | Matrix parsing and panels, fixed 64-byte column sums and characters, stack carries, NTT butterflies, pointwise products and CRT | `matrix/wasm.rs`, `encode/matrix/wasm.rs`, `encode/stack/wasm.rs`, `ntt/wasm.rs` |
+| Wasm with `simd128` | Matrix parsing and panels, fixed 64-byte column sums and characters, NTT butterflies, pointwise products and CRT | `matrix/wasm.rs`, `encode/matrix/wasm.rs`, `ntt/wasm.rs` |
 | Scalar Wasm and other targets | Portable kernels; LLVM may vectorize them when the target permits it | Shared portable modules |
 
 On x86, runtime checks guard the required ISA combinations. With `std`, detection

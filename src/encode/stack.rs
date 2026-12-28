@@ -18,8 +18,6 @@ mod ifma;
 mod neon;
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 mod sse2;
-#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-mod wasm;
 
 use super::{bits, min_digits};
 use crate::BufferTooSmall;
@@ -385,7 +383,11 @@ fn leaf_base4_into(bytes: &[u8], out: &mut [u32]) -> usize {
     };
     // Empty interior leaves contribute no digits. The parent still shifts
     // its high part by the original block width, including these zeros.
-    if *block == [0; 64] {
+    // Scalar Wasm calls memcmp here. Partial leaves already passed the
+    // nonzero check above, and a nonzero first byte rules out an empty leaf.
+    let check_zero = !cfg!(all(target_family = "wasm", not(target_feature = "simd128")))
+        || (bytes.len() == 64 && block[0] == 0);
+    if check_zero && *block == [0; 64] {
         return 0;
     }
     let cols = super::matrix::fixed::columns_64(block);
@@ -574,8 +576,7 @@ fn poly_schoolbook_128(out: &mut [u64], a: &[u32], b: &[u32]) {
         target_arch = "aarch64",
         target_endian = "little",
         target_feature = "neon"
-    ),
-    all(target_arch = "wasm32", target_feature = "simd128")
+    )
 ))]
 /// Repair a remaining overflow including any chain of BASE-1 digits.
 #[cold]
@@ -625,12 +626,10 @@ fn carry_chunk(out: &mut [u32], coef: &[u64], add_len: usize, carry_in: u64) -> 
     if out.len() >= 32 {
         return neon::carry(out, coef, add_len, carry_in);
     }
-    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-    if out.len() >= 32 {
-        return wasm::carry(out, coef, add_len, carry_in);
-    }
     // The two-lane SSE2 carry lost to the four independent chains
-    // below on long blocks with addends.
+    // below on long blocks with addends. On Wasm SIMD128, LLVM 23
+    // lowered widening products by constant reciprocals to i64x2.mul,
+    // making the vector carry slower on V8.
     const K: usize = 4;
     let len = out.len();
     if len < 16 {
@@ -815,7 +814,7 @@ mod tests {
         const MAX_CARRY: u64 = CHUNK_DIGITS as u64 * BASE;
         let c = (MAX_COEF / BASE - 1) * BASE;
 
-        // This multiple of BASE makes the AVX2 and SIMD128 first estimate two short.
+        // This multiple of BASE makes the first AVX2 estimate two short.
         assert_eq!(c / BASE - (((c >> 23) * ((1u64 << 55) / BASE)) >> 32), 2);
         for len in [3, 4, 5, 31, 32, 33, 34, 35, 44, 88, 175, 350] {
             let mut coef = vec![MAX_COEF; len];
